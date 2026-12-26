@@ -12,4 +12,6 @@ management:
       show-details: never
 
 springdoc:
-  show-actuator: true
+  swagger-ui:
+    url: /docs/trade-journal-backend.yaml
+    disable-swagger-default-url: true
