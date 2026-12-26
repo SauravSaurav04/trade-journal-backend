@@ -12,6 +12,10 @@ servers:
 tags:
   - name: Health
     description: Application health and availability endpoints.
+  - name: Authentication
+    description: User registration, login, token refresh, and logout endpoints.
+  - name: Users
+    description: Authenticated user profile endpoints.
 
 paths:
   /api/v1/health:
@@ -31,7 +35,292 @@ paths:
               example:
                 status: UP
 
+  /api/v1/auth/register:
+    post:
+      tags:
+        - Authentication
+      operationId: registerUser
+      summary: Register a New User
+      description: >-
+        Creates a new SelfEdge user account, stores a BCrypt password hash, persists terms
+        acceptance metadata, and establishes an authenticated refresh session via an HttpOnly
+        cookie.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+            example:
+              firstName: John
+              lastName: Doe
+              email: john@example.com
+              password: SecurePassword123!
+              acceptedTerms: true
+      responses:
+        "201":
+          description: User account registered successfully and refresh session cookie issued.
+          headers:
+            Set-Cookie:
+              description: HttpOnly refresh token session cookie scoped to /api/v1/auth.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+              example:
+                id: 550e8400-e29b-41d4-a716-446655440000
+                firstName: John
+                lastName: Doe
+                email: john@example.com
+                role: USER
+        "400":
+          description: Request payload validation failed or body is malformed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+              example:
+                timestamp: "2026-12-26T15:50:00Z"
+                status: 400
+                error: Bad Request
+                message: Validation failed.
+                path: /api/v1/auth/register
+                fieldErrors:
+                  - field: email
+                    message: Please enter a valid email address.
+        "409":
+          description: An account with the provided email address already exists.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+              example:
+                timestamp: "2026-12-26T15:50:00Z"
+                status: 409
+                error: Conflict
+                message: An account with this email address already exists.
+                path: /api/v1/auth/register
+        "500":
+          description: Unexpected internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/v1/auth/login:
+    post:
+      tags:
+        - Authentication
+      operationId: loginUser
+      summary: Authenticate User
+      description: >-
+        Authenticates a user with email and password, returns a short-lived JWT access token
+        and user profile, and issues an opaque refresh token in an HttpOnly cookie. When
+        rememberMe is true, a persistent refresh cookie is issued; when false, a session
+        cookie is issued.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+            example:
+              email: john@example.com
+              password: SecurePassword123!
+              rememberMe: true
+      responses:
+        "200":
+          description: Authentication successful.
+          headers:
+            Set-Cookie:
+              description: HttpOnly refresh token cookie scoped to /api/v1/auth.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+              example:
+                accessToken: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1NTBlODQwMC1lMjliLTQxZDQtYTcxNi00NDY2NTU0NDAwMDAifQ.signature
+                tokenType: Bearer
+                expiresIn: 900
+                user:
+                  id: 550e8400-e29b-41d4-a716-446655440000
+                  firstName: John
+                  lastName: Doe
+                  email: john@example.com
+                  role: USER
+        "400":
+          description: Request payload validation failed or body is malformed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Invalid email or password.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+              example:
+                timestamp: "2026-12-26T15:50:00Z"
+                status: 401
+                error: Unauthorized
+                message: Invalid email or password.
+                path: /api/v1/auth/login
+        "429":
+          description: Too many login attempts. Please wait before trying again.
+          headers:
+            Retry-After:
+              description: Number of seconds to wait before retrying.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+              example:
+                timestamp: "2026-12-26T15:50:00Z"
+                status: 429
+                error: Too Many Requests
+                message: Too many login attempts. Please try again later.
+                path: /api/v1/auth/login
+        "500":
+          description: Unexpected internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/v1/auth/refresh:
+    post:
+      tags:
+        - Authentication
+      operationId: refreshAccessToken
+      summary: Refresh Access Token
+      description: >-
+        Validates the opaque refresh token from the HttpOnly cookie, rotates the refresh token,
+        revokes the previous refresh token, issues a replacement refresh cookie, and returns a
+        new JWT access token along with the current user profile.
+      security:
+        - refreshTokenCookie: []
+      responses:
+        "200":
+          description: Access token refreshed and refresh token rotated.
+          headers:
+            Set-Cookie:
+              description: Replacement HttpOnly refresh token cookie scoped to /api/v1/auth.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "401":
+          description: Missing, invalid, expired, or revoked refresh token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+              example:
+                timestamp: "2026-12-26T15:50:00Z"
+                status: 401
+                error: Unauthorized
+                message: Invalid or expired refresh token.
+                path: /api/v1/auth/refresh
+        "500":
+          description: Unexpected internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/v1/auth/logout:
+    post:
+      tags:
+        - Authentication
+      operationId: logoutUser
+      summary: Logout Current Session
+      description: >-
+        Revokes the current refresh session if a valid refresh cookie is present and clears the
+        HttpOnly refresh cookie. Safe to call repeatedly.
+      responses:
+        "204":
+          description: Logout completed and refresh cookie cleared.
+          headers:
+            Set-Cookie:
+              description: Expired Set-Cookie header clearing the refresh token cookie.
+              schema:
+                type: string
+        "500":
+          description: Unexpected internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/v1/users/me:
+    get:
+      tags:
+        - Users
+      operationId: getCurrentUser
+      summary: Get Current User Profile
+      description: Returns the profile of the currently authenticated user.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Authenticated user profile retrieved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+              example:
+                id: 550e8400-e29b-41d4-a716-446655440000
+                firstName: John
+                lastName: Doe
+                email: john@example.com
+                role: USER
+        "401":
+          description: Missing, invalid, or expired Bearer access token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+              example:
+                timestamp: "2026-12-26T15:50:00Z"
+                status: 401
+                error: Unauthorized
+                message: Authentication is required to access this resource.
+                path: /api/v1/users/me
+        "403":
+          description: Authenticated user does not have permission to access this resource.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "500":
+          description: Unexpected internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Short-lived JWT access token supplied in the Authorization header.
+    refreshTokenCookie:
+      type: apiKey
+      in: cookie
+      name: selfedge_refresh_token
+      description: HttpOnly cookie storing the opaque refresh token.
+
   schemas:
     HealthResponse:
       type: object
@@ -43,3 +332,185 @@ components:
           type: string
           description: Current status of the application.
           example: UP
+
+    RegisterRequest:
+      type: object
+      description: Payload for registering a new user account.
+      required:
+        - firstName
+        - lastName
+        - email
+        - password
+        - acceptedTerms
+      properties:
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: User's first name.
+          example: John
+        lastName:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: User's last name.
+          example: Doe
+        email:
+          type: string
+          format: email
+          maxLength: 255
+          description: User's email address (stored normalized in lowercase).
+          example: john@example.com
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 72
+          description: Account password (minimum 8 characters, maximum 72 characters for BCrypt compatibility).
+          example: SecurePassword123!
+        acceptedTerms:
+          type: boolean
+          const: true
+          description: Confirmation that the user accepted the Terms of Service and Privacy Policy.
+          example: true
+
+    LoginRequest:
+      type: object
+      description: Payload for authenticating with email and password.
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 255
+          description: Registered email address.
+          example: john@example.com
+        password:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 72
+          description: User's account password.
+          example: SecurePassword123!
+        rememberMe:
+          type: boolean
+          default: false
+          description: >-
+            When true, issues a persistent refresh token cookie. When false or omitted, issues
+            a session refresh token cookie.
+          example: true
+
+    UserResponse:
+      type: object
+      description: Public user profile representation. Never includes password hashes.
+      required:
+        - id
+        - firstName
+        - lastName
+        - email
+        - role
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique user identifier.
+          example: 550e8400-e29b-41d4-a716-446655440000
+        firstName:
+          type: string
+          description: User's first name.
+          example: John
+        lastName:
+          type: string
+          description: User's last name.
+          example: Doe
+        email:
+          type: string
+          format: email
+          description: Normalized lowercase email address.
+          example: john@example.com
+        role:
+          type: string
+          description: Assigned user role.
+          enum:
+            - USER
+          example: USER
+
+    AuthResponse:
+      type: object
+      description: Access token response returned on successful login or token refresh.
+      required:
+        - accessToken
+        - tokenType
+        - expiresIn
+        - user
+      properties:
+        accessToken:
+          type: string
+          description: Short-lived signed JWT access token.
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1NTBlODQwMC1lMjliLTQxZDQtYTcxNi00NDY2NTU0NDAwMDAifQ.signature
+        tokenType:
+          type: string
+          description: Authorization header scheme.
+          example: Bearer
+        expiresIn:
+          type: integer
+          format: int64
+          description: Access token lifetime in seconds.
+          example: 900
+        user:
+          $ref: "#/components/schemas/UserResponse"
+
+    ValidationError:
+      type: object
+      description: Validation error detail for a single request field.
+      required:
+        - field
+        - message
+      properties:
+        field:
+          type: string
+          description: Name of the invalid field.
+          example: email
+        message:
+          type: string
+          description: Human-readable validation failure reason.
+          example: Please enter a valid email address.
+
+    ApiError:
+      type: object
+      description: Standard error response envelope for API failures.
+      required:
+        - timestamp
+        - status
+        - error
+        - message
+        - path
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          description: UTC timestamp when the error occurred.
+          example: "2026-12-26T15:50:00Z"
+        status:
+          type: integer
+          description: HTTP status code.
+          example: 400
+        error:
+          type: string
+          description: HTTP reason phrase.
+          example: Bad Request
+        message:
+          type: string
+          description: Safe, user-facing error summary.
+          example: Validation failed.
+        path:
+          type: string
+          description: Request path that produced the error.
+          example: /api/v1/auth/register
+        fieldErrors:
+          type: array
+          description: Field-level validation errors, present on 400 validation failures.
+          items:
+            $ref: "#/components/schemas/ValidationError"

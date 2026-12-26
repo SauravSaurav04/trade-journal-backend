@@ -5,6 +5,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -48,6 +49,7 @@ class HealthAndOpenApiIntegrationTest {
 	}
 
 	@Test
+	@WithMockUser
 	void nonHealthActuatorEndpointsAreNotExposed() throws Exception {
 		mockMvc.perform(get("/actuator/env"))
 				.andExpect(status().isNotFound());
@@ -122,5 +124,24 @@ class HealthAndOpenApiIntegrationTest {
 		Map<String, Object> statusProperty = (Map<String, Object>) properties.get("status");
 		assertNotNull(statusProperty);
 		assertEquals("string", statusProperty.get("type"));
+
+		// Verify Authentication and Users API contracts exist in centralized YAML
+		assertTrue(paths.containsKey("/api/v1/auth/register"));
+		assertTrue(paths.containsKey("/api/v1/auth/login"));
+		assertTrue(paths.containsKey("/api/v1/auth/refresh"));
+		assertTrue(paths.containsKey("/api/v1/auth/logout"));
+		assertTrue(paths.containsKey("/api/v1/users/me"));
+
+		assertTrue(schemas.containsKey("RegisterRequest"));
+		assertTrue(schemas.containsKey("LoginRequest"));
+		assertTrue(schemas.containsKey("UserResponse"));
+		assertTrue(schemas.containsKey("AuthResponse"));
+		assertTrue(schemas.containsKey("ApiError"));
+		assertTrue(schemas.containsKey("ValidationError"));
+
+		Map<String, Object> securitySchemes = (Map<String, Object>) components.get("securitySchemes");
+		assertNotNull(securitySchemes);
+		assertTrue(securitySchemes.containsKey("bearerAuth"));
+		assertTrue(securitySchemes.containsKey("refreshTokenCookie"));
 	}
 }
