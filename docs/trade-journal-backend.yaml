@@ -16,6 +16,10 @@ tags:
     description: User registration, login, token refresh, and logout endpoints.
   - name: Users
     description: Authenticated user profile endpoints.
+  - name: Trading Accounts
+    description: Authenticated user's trading account listing for account selection.
+  - name: Dashboard
+    description: Single-account dashboard analytics, P&L curve, trade outcomes, and recent trades.
 
 paths:
   /api/v1/health:
@@ -308,6 +312,308 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiError"
 
+  /api/v1/trading-accounts:
+    get:
+      tags:
+        - Trading Accounts
+      operationId: listTradingAccounts
+      summary: List Trading Accounts
+      description: >-
+        Returns all trading accounts (both active and archived) belonging to the authenticated
+        user, ordered with active accounts first (archived ASC, createdAt ASC, id ASC). The
+        frontend should select the first active account by default, or the first archived
+        account if no active account exists.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Trading accounts retrieved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TradingAccountListResponse"
+              example:
+                accounts:
+                  - id: 11111111-1111-1111-1111-111111111111
+                    name: Interactive Brokers Margin
+                    broker: Interactive Brokers
+                    accountType: LIVE
+                    currency: USD
+                    initialBalance: "25000.0000"
+                    archived: false
+                    createdAt: "2026-10-01T12:00:00Z"
+                    updatedAt: "2026-10-01T12:00:00Z"
+                  - id: 55555555-5555-5555-5555-555555555555
+                    name: Old Funded Eval
+                    broker: Topstep
+                    accountType: FUNDED
+                    currency: USD
+                    initialBalance: "50000.0000"
+                    archived: true
+                    createdAt: "2026-06-15T09:00:00Z"
+                    updatedAt: "2026-09-30T18:00:00Z"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/dashboard/summary:
+    get:
+      tags:
+        - Dashboard
+      operationId: getDashboardSummary
+      summary: Get Dashboard Summary
+      description: >-
+        Returns realized KPI metrics and performance summary for a single trading account over
+        the resolved half-open [from, to) period in the requested IANA timezone. All monetary
+        values, percentages, and ratios are serialized as decimal strings calculated with
+        BigDecimal / NUMERIC arithmetic. Cross-account and cross-currency aggregation are not
+        supported. Archived accounts remain accessible for historical viewing.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/DashboardAccountIdParam"
+        - $ref: "#/components/parameters/DashboardDateRangeParam"
+        - $ref: "#/components/parameters/DashboardTimezoneParam"
+        - $ref: "#/components/parameters/DashboardFromDateParam"
+        - $ref: "#/components/parameters/DashboardToDateParam"
+      responses:
+        "200":
+          description: Dashboard summary retrieved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DashboardSummaryResponse"
+              example:
+                accountId: 11111111-1111-1111-1111-111111111111
+                currency: USD
+                period:
+                  dateRange: THIS_MONTH
+                  timezone: UTC
+                  from: "2026-12-01T00:00:00Z"
+                  to: "2027-01-01T00:00:00Z"
+                netPnl: "1245.5000"
+                grossPnl: "1310.0000"
+                totalFees: "64.5000"
+                winRate: "58.33"
+                riskRewardRatio: "1.30"
+                profitFactor: "2.27"
+                profitFactorInfinite: false
+                totalClosedTrades: 12
+                openTradesCount: 2
+                performance:
+                  startingBalance: "25000.0000"
+                  endingBalance: "26245.5000"
+                  expectancy: "103.7917"
+                  returnPercent: "4.98"
+                  maxDrawdownAmount: "420.0000"
+                  maxDrawdownPercent: "1.63"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/dashboard/pnl-curve:
+    get:
+      tags:
+        - Dashboard
+      operationId: getDashboardPnlCurve
+      summary: Get Dashboard P&L Curve
+      description: >-
+        Returns timezone-aware daily cumulative realized P&L and equity curve points for CLOSED
+        trades within the resolved half-open [from, to) period, ordered chronologically
+        ascending (date ASC). Days with no closed trades are omitted.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/DashboardAccountIdParam"
+        - $ref: "#/components/parameters/DashboardDateRangeParam"
+        - $ref: "#/components/parameters/DashboardTimezoneParam"
+        - $ref: "#/components/parameters/DashboardFromDateParam"
+        - $ref: "#/components/parameters/DashboardToDateParam"
+      responses:
+        "200":
+          description: P&L curve retrieved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PnlCurveResponse"
+              example:
+                accountId: 11111111-1111-1111-1111-111111111111
+                currency: USD
+                period:
+                  dateRange: THIS_MONTH
+                  timezone: UTC
+                  from: "2026-12-01T00:00:00Z"
+                  to: "2027-01-01T00:00:00Z"
+                startingBalance: "25000.0000"
+                endingBalance: "26245.5000"
+                points:
+                  - date: "2026-12-02"
+                    tradeCount: 2
+                    dailyNetPnl: "320.0000"
+                    cumulativeNetPnl: "320.0000"
+                    equity: "25320.0000"
+                  - date: "2026-12-03"
+                    tradeCount: 1
+                    dailyNetPnl: "-180.5000"
+                    cumulativeNetPnl: "139.5000"
+                    equity: "25139.5000"
+                  - date: "2026-12-05"
+                    tradeCount: 3
+                    dailyNetPnl: "610.0000"
+                    cumulativeNetPnl: "749.5000"
+                    equity: "25749.5000"
+                  - date: "2026-12-10"
+                    tradeCount: 2
+                    dailyNetPnl: "-420.0000"
+                    cumulativeNetPnl: "329.5000"
+                    equity: "25329.5000"
+                  - date: "2026-12-18"
+                    tradeCount: 4
+                    dailyNetPnl: "916.0000"
+                    cumulativeNetPnl: "1245.5000"
+                    equity: "26245.5000"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/dashboard/trade-outcomes:
+    get:
+      tags:
+        - Dashboard
+      operationId: getDashboardTradeOutcomes
+      summary: Get Dashboard Trade Outcomes
+      description: >-
+        Returns win, loss, and break-even counts, percentages (over total closed trades
+        including break-even), net-of-fees average win/loss, and net-basis gross profit/loss
+        magnitudes for CLOSED trades within the resolved half-open [from, to) period.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/DashboardAccountIdParam"
+        - $ref: "#/components/parameters/DashboardDateRangeParam"
+        - $ref: "#/components/parameters/DashboardTimezoneParam"
+        - $ref: "#/components/parameters/DashboardFromDateParam"
+        - $ref: "#/components/parameters/DashboardToDateParam"
+      responses:
+        "200":
+          description: Trade outcomes retrieved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TradeOutcomesResponse"
+              example:
+                accountId: 11111111-1111-1111-1111-111111111111
+                currency: USD
+                period:
+                  dateRange: THIS_MONTH
+                  timezone: UTC
+                  from: "2026-12-01T00:00:00Z"
+                  to: "2027-01-01T00:00:00Z"
+                totalClosedTrades: 12
+                wins: 7
+                losses: 4
+                breakEven: 1
+                winPercent: "58.33"
+                lossPercent: "33.33"
+                breakEvenPercent: "8.33"
+                averageWin: "317.8571"
+                averageLoss: "244.8750"
+                grossProfit: "2225.0000"
+                grossLoss: "979.5000"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/dashboard/recent-trades:
+    get:
+      tags:
+        - Dashboard
+      operationId: getDashboardRecentTrades
+      summary: Get Recent Trades
+      description: >-
+        Returns the latest 5 trades (fixed limit, including both OPEN and CLOSED trades) for
+        the selected trading account, ordered deterministically by openedAt DESC, id DESC.
+        Date range filtering does not apply to this endpoint.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/DashboardAccountIdParam"
+      responses:
+        "200":
+          description: Recent trades retrieved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecentTradesResponse"
+              example:
+                accountId: 11111111-1111-1111-1111-111111111111
+                currency: USD
+                trades:
+                  - id: 22222222-2222-2222-2222-222222222222
+                    symbol: AAPL
+                    assetClass: STOCK
+                    direction: LONG
+                    status: CLOSED
+                    strategyId: 33333333-3333-3333-3333-333333333333
+                    strategyName: Opening Range Breakout
+                    entryPrice: "190.50000000"
+                    exitPrice: "195.00000000"
+                    quantity: "50.00000000"
+                    fees: "2.5000"
+                    netPnl: "222.5000"
+                    rMultiple: "2.2250"
+                    openedAt: "2026-12-27T14:35:00Z"
+                    closedAt: "2026-12-27T16:10:00Z"
+                  - id: 44444444-4444-4444-4444-444444444444
+                    symbol: EUR/USD
+                    assetClass: FOREX
+                    direction: SHORT
+                    status: OPEN
+                    strategyId: null
+                    strategyName: null
+                    entryPrice: "1.08451234"
+                    exitPrice: null
+                    quantity: "100000.00000000"
+                    fees: "7.5000"
+                    netPnl: null
+                    rMultiple: null
+                    openedAt: "2026-12-28T09:00:00Z"
+                    closedAt: null
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -320,6 +626,113 @@ components:
       in: cookie
       name: selfedge_refresh_token
       description: HttpOnly cookie storing the opaque refresh token.
+
+  parameters:
+    DashboardAccountIdParam:
+      name: accountId
+      in: query
+      required: true
+      description: UUID of the selected trading account owned by the authenticated user. Archived accounts remain accessible for historical viewing.
+      schema:
+        type: string
+        format: uuid
+      example: 11111111-1111-1111-1111-111111111111
+
+    DashboardDateRangeParam:
+      name: dateRange
+      in: query
+      required: false
+      description: >-
+        Calendar date range preset resolved in the supplied timezone as a half-open [from, to)
+        UTC interval. Defaults to TODAY. THIS_WEEK uses Monday through Sunday. LAST_7_DAYS,
+        LAST_30_DAYS, and LAST_90_DAYS include today plus the preceding 6, 29, and 89 calendar
+        days respectively.
+      schema:
+        $ref: "#/components/schemas/DashboardDateRange"
+
+    DashboardTimezoneParam:
+      name: timezone
+      in: query
+      required: false
+      description: IANA timezone identifier used to resolve calendar boundaries and daily P&L buckets (DST-safe). Defaults to UTC.
+      schema:
+        type: string
+        default: UTC
+      example: UTC
+
+    DashboardFromDateParam:
+      name: fromDate
+      in: query
+      required: false
+      description: Inclusive start calendar date (YYYY-MM-DD). Required when dateRange=CUSTOM; forbidden for all other dateRange values.
+      schema:
+        type: string
+        format: date
+      example: "2026-12-01"
+
+    DashboardToDateParam:
+      name: toDate
+      in: query
+      required: false
+      description: Inclusive end calendar date (YYYY-MM-DD). Required when dateRange=CUSTOM (must satisfy fromDate <= toDate); forbidden for all other dateRange values.
+      schema:
+        type: string
+        format: date
+      example: "2026-12-28"
+
+  responses:
+    BadRequestError:
+      description: Missing or invalid query parameters (e.g., missing accountId, invalid UUID, invalid timezone, invalid dateRange, or invalid CUSTOM bounds).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+          example:
+            timestamp: "2026-12-28T15:30:00Z"
+            status: 400
+            error: Bad Request
+            message: Invalid date range parameters.
+            path: /api/v1/dashboard/summary
+
+    UnauthorizedError:
+      description: Missing, invalid, or expired Bearer access token.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+          example:
+            timestamp: "2026-12-28T15:30:00Z"
+            status: 401
+            error: Unauthorized
+            message: Authentication is required to access this resource.
+            path: /api/v1/dashboard/summary
+
+    ForbiddenError:
+      description: Authenticated user does not have permission to access this resource.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+
+    NotFoundError:
+      description: Trading account does not exist or belongs to another user (404 prevents account-ID enumeration).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+          example:
+            timestamp: "2026-12-28T15:30:00Z"
+            status: 404
+            error: Not Found
+            message: Trading account was not found.
+            path: /api/v1/dashboard/summary
+
+    InternalServerError:
+      description: Unexpected internal server error.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
 
   schemas:
     HealthResponse:
@@ -514,3 +927,516 @@ components:
           description: Field-level validation errors, present on 400 validation failures.
           items:
             $ref: "#/components/schemas/ValidationError"
+
+    TradingAccountType:
+      type: string
+      description: Type of trading account matching trading_accounts.account_type.
+      enum:
+        - LIVE
+        - PAPER
+        - FUNDED
+        - BACKTEST
+
+    AssetClass:
+      type: string
+      description: Instrument asset class matching trades.asset_class.
+      enum:
+        - STOCK
+        - OPTIONS
+        - FOREX
+        - CRYPTO
+        - FUTURES
+        - OTHER
+
+    TradeDirection:
+      type: string
+      description: Trade direction matching trades.direction.
+      enum:
+        - LONG
+        - SHORT
+
+    TradeStatus:
+      type: string
+      description: Trade lifecycle status matching trades.status.
+      enum:
+        - OPEN
+        - CLOSED
+
+    DashboardDateRange:
+      type: string
+      description: Supported dashboard date range presets.
+      default: TODAY
+      enum:
+        - TODAY
+        - THIS_WEEK
+        - LAST_7_DAYS
+        - LAST_30_DAYS
+        - LAST_90_DAYS
+        - THIS_MONTH
+        - LAST_MONTH
+        - THIS_YEAR
+        - ALL_TIME
+        - CUSTOM
+
+    DecimalScale4:
+      type: string
+      description: Decimal string formatted with 4 fractional digits (NUMERIC(19,4) / NUMERIC(10,4)).
+      pattern: ^-?\d+\.\d{4}$
+      example: "1245.5000"
+
+    DecimalScale8:
+      type: string
+      description: Decimal string formatted with 8 fractional digits (NUMERIC(19,8)).
+      pattern: ^-?\d+\.\d{8}$
+      example: "190.50000000"
+
+    DecimalScale2:
+      type: string
+      description: Decimal string rounded to 2 fractional digits using RoundingMode.HALF_UP.
+      pattern: ^-?\d+\.\d{2}$
+      example: "58.33"
+
+    TradingAccountResponse:
+      type: object
+      description: Trading account summary for account selection and metadata display.
+      required:
+        - id
+        - name
+        - broker
+        - accountType
+        - currency
+        - initialBalance
+        - archived
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 11111111-1111-1111-1111-111111111111
+        name:
+          type: string
+          example: Interactive Brokers Margin
+        broker:
+          type:
+            - string
+            - "null"
+          example: Interactive Brokers
+        accountType:
+          $ref: "#/components/schemas/TradingAccountType"
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+          description: 3-character uppercase ISO currency code.
+          example: USD
+        initialBalance:
+          $ref: "#/components/schemas/DecimalScale4"
+        archived:
+          type: boolean
+          example: false
+        createdAt:
+          type: string
+          format: date-time
+          example: "2026-10-01T12:00:00Z"
+        updatedAt:
+          type: string
+          format: date-time
+          example: "2026-10-01T12:00:00Z"
+
+    TradingAccountListResponse:
+      type: object
+      description: Ordered list of the authenticated user's trading accounts (active first, then archived).
+      required:
+        - accounts
+      properties:
+        accounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/TradingAccountResponse"
+
+    ResolvedDashboardPeriod:
+      type: object
+      description: Resolved UTC half-open [from, to) period for a dashboard query.
+      required:
+        - dateRange
+        - timezone
+        - from
+        - to
+      properties:
+        dateRange:
+          $ref: "#/components/schemas/DashboardDateRange"
+        timezone:
+          type: string
+          description: IANA timezone used to resolve calendar boundaries.
+          example: UTC
+        from:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: Inclusive UTC start instant, or null when dateRange=ALL_TIME.
+          example: "2026-12-01T00:00:00Z"
+        to:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: Exclusive UTC end instant, or null when dateRange=ALL_TIME.
+          example: "2027-01-01T00:00:00Z"
+
+    PerformanceSummary:
+      type: object
+      description: Realized balance progression, expectancy, return, and trade-level maximum drawdown.
+      required:
+        - startingBalance
+        - endingBalance
+        - expectancy
+        - returnPercent
+        - maxDrawdownAmount
+        - maxDrawdownPercent
+      properties:
+        startingBalance:
+          $ref: "#/components/schemas/DecimalScale4"
+        endingBalance:
+          $ref: "#/components/schemas/DecimalScale4"
+        expectancy:
+          type:
+            - string
+            - "null"
+          pattern: ^-?\d+\.\d{4}$
+          description: Net P&L per closed trade in account currency, or null when totalClosedTrades is 0.
+          example: "103.7917"
+        returnPercent:
+          type:
+            - string
+            - "null"
+          pattern: ^-?\d+\.\d{2}$
+          description: (netPnl / startingBalance) * 100 rounded HALF_UP, or null when startingBalance <= 0.
+          example: "4.98"
+        maxDrawdownAmount:
+          $ref: "#/components/schemas/DecimalScale4"
+        maxDrawdownPercent:
+          type:
+            - string
+            - "null"
+          pattern: ^-?\d+\.\d{2}$
+          description: Maximum trade-level peak-to-trough percentage drawdown rounded HALF_UP, or null if no positive equity peak exists.
+          example: "1.63"
+
+    DashboardSummaryResponse:
+      type: object
+      description: Realized dashboard KPIs and performance summary for a single trading account.
+      required:
+        - accountId
+        - currency
+        - period
+        - netPnl
+        - grossPnl
+        - totalFees
+        - winRate
+        - riskRewardRatio
+        - profitFactor
+        - profitFactorInfinite
+        - totalClosedTrades
+        - openTradesCount
+        - performance
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+          example: USD
+        period:
+          $ref: "#/components/schemas/ResolvedDashboardPeriod"
+        netPnl:
+          $ref: "#/components/schemas/DecimalScale4"
+        grossPnl:
+          $ref: "#/components/schemas/DecimalScale4"
+        totalFees:
+          $ref: "#/components/schemas/DecimalScale4"
+        winRate:
+          type:
+            - string
+            - "null"
+          pattern: ^-?\d+\.\d{2}$
+          description: wins / (wins + losses + breakEven) * 100 rounded HALF_UP, or null when totalClosedTrades is 0.
+          example: "58.33"
+        riskRewardRatio:
+          type:
+            - string
+            - "null"
+          pattern: ^-?\d+\.\d{2}$
+          description: Realized averageWin / averageLoss rounded HALF_UP, or null when wins or losses is 0.
+          example: "1.30"
+        profitFactor:
+          type:
+            - string
+            - "null"
+          pattern: ^-?\d+\.\d{2}$
+          description: grossProfit / grossLoss rounded HALF_UP, or null when grossLoss is 0.
+          example: "2.27"
+        profitFactorInfinite:
+          type: boolean
+          description: True when grossProfit > 0 and grossLoss == 0; false when grossLoss == 0 and grossProfit == 0 or when profitFactor is finite.
+          example: false
+        totalClosedTrades:
+          type: integer
+          format: int64
+          minimum: 0
+          example: 12
+        openTradesCount:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Current number of OPEN trades on the account (independent of date range).
+          example: 2
+        performance:
+          $ref: "#/components/schemas/PerformanceSummary"
+
+    PnlCurvePoint:
+      type: object
+      description: Single timezone-aware daily realized P&L and equity curve point.
+      required:
+        - date
+        - tradeCount
+        - dailyNetPnl
+        - cumulativeNetPnl
+        - equity
+      properties:
+        date:
+          type: string
+          format: date
+          description: Local calendar date in the requested timezone.
+          example: "2026-12-02"
+        tradeCount:
+          type: integer
+          format: int64
+          minimum: 1
+          example: 2
+        dailyNetPnl:
+          $ref: "#/components/schemas/DecimalScale4"
+        cumulativeNetPnl:
+          $ref: "#/components/schemas/DecimalScale4"
+        equity:
+          $ref: "#/components/schemas/DecimalScale4"
+
+    PnlCurveResponse:
+      type: object
+      description: Daily cumulative P&L and equity curve for a single trading account.
+      required:
+        - accountId
+        - currency
+        - period
+        - startingBalance
+        - endingBalance
+        - points
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+          example: USD
+        period:
+          $ref: "#/components/schemas/ResolvedDashboardPeriod"
+        startingBalance:
+          $ref: "#/components/schemas/DecimalScale4"
+        endingBalance:
+          $ref: "#/components/schemas/DecimalScale4"
+        points:
+          type: array
+          items:
+            $ref: "#/components/schemas/PnlCurvePoint"
+
+    TradeOutcomesResponse:
+      type: object
+      description: Closed trade outcome breakdown (win / loss / break-even) based on net_pnl.
+      required:
+        - accountId
+        - currency
+        - period
+        - totalClosedTrades
+        - wins
+        - losses
+        - breakEven
+        - winPercent
+        - lossPercent
+        - breakEvenPercent
+        - averageWin
+        - averageLoss
+        - grossProfit
+        - grossLoss
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+          example: USD
+        period:
+          $ref: "#/components/schemas/ResolvedDashboardPeriod"
+        totalClosedTrades:
+          type: integer
+          format: int64
+          minimum: 0
+          example: 12
+        wins:
+          type: integer
+          format: int64
+          minimum: 0
+          example: 7
+        losses:
+          type: integer
+          format: int64
+          minimum: 0
+          example: 4
+        breakEven:
+          type: integer
+          format: int64
+          minimum: 0
+          example: 1
+        winPercent:
+          type:
+            - string
+            - "null"
+          pattern: ^-?\d+\.\d{2}$
+          example: "58.33"
+        lossPercent:
+          type:
+            - string
+            - "null"
+          pattern: ^-?\d+\.\d{2}$
+          example: "33.33"
+        breakEvenPercent:
+          type:
+            - string
+            - "null"
+          pattern: ^-?\d+\.\d{2}$
+          example: "8.33"
+        averageWin:
+          type:
+            - string
+            - "null"
+          pattern: ^-?\d+\.\d{4}$
+          description: Net-of-fees average win (grossProfit / wins), or null when wins == 0.
+          example: "317.8571"
+        averageLoss:
+          type:
+            - string
+            - "null"
+          pattern: ^-?\d+\.\d{4}$
+          description: Net-of-fees average loss magnitude (grossLoss / losses), or null when losses == 0.
+          example: "244.8750"
+        grossProfit:
+          $ref: "#/components/schemas/DecimalScale4"
+          description: Sum of net_pnl across winning trades (net_pnl > 0).
+        grossLoss:
+          $ref: "#/components/schemas/DecimalScale4"
+          description: Positive magnitude of net_pnl summed across losing trades (net_pnl < 0).
+
+    RecentTradeItem:
+      type: object
+      description: Summary row for one of the latest 5 trades on the selected account.
+      required:
+        - id
+        - symbol
+        - assetClass
+        - direction
+        - status
+        - strategyId
+        - strategyName
+        - entryPrice
+        - exitPrice
+        - quantity
+        - fees
+        - netPnl
+        - rMultiple
+        - openedAt
+        - closedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        symbol:
+          type: string
+          example: AAPL
+        assetClass:
+          $ref: "#/components/schemas/AssetClass"
+        direction:
+          $ref: "#/components/schemas/TradeDirection"
+        status:
+          $ref: "#/components/schemas/TradeStatus"
+        strategyId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        strategyName:
+          type:
+            - string
+            - "null"
+          example: Opening Range Breakout
+        entryPrice:
+          $ref: "#/components/schemas/DecimalScale8"
+        exitPrice:
+          type:
+            - string
+            - "null"
+          pattern: ^-?\d+\.\d{8}$
+          example: "195.00000000"
+        quantity:
+          $ref: "#/components/schemas/DecimalScale8"
+        fees:
+          $ref: "#/components/schemas/DecimalScale4"
+        netPnl:
+          type:
+            - string
+            - "null"
+          pattern: ^-?\d+\.\d{4}$
+          example: "222.5000"
+        rMultiple:
+          type:
+            - string
+            - "null"
+          pattern: ^-?\d+\.\d{4}$
+          example: "2.2250"
+        openedAt:
+          type: string
+          format: date-time
+          example: "2026-12-27T14:35:00Z"
+        closedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+          example: "2026-12-27T16:10:00Z"
+
+    RecentTradesResponse:
+      type: object
+      description: Latest 5 trades (OPEN and CLOSED) for a single trading account.
+      required:
+        - accountId
+        - currency
+        - trades
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+          example: USD
+        trades:
+          type: array
+          maxItems: 5
+          items:
+            $ref: "#/components/schemas/RecentTradeItem"
