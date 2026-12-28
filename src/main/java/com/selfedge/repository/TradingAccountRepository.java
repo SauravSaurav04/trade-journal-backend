@@ -9,6 +9,8 @@ import java.util.UUID;
 
 public interface TradingAccountRepository extends JpaRepository<TradingAccount, UUID> {
 
+    List<TradingAccount> findAllByUserIdOrderByArchivedAscCreatedAtAscIdAsc(UUID userId);
+
     List<TradingAccount> findAllByUserIdOrderByCreatedAtAscIdAsc(UUID userId);
 
     List<TradingAccount> findAllByUserIdAndArchivedFalseOrderByCreatedAtAscIdAsc(UUID userId);

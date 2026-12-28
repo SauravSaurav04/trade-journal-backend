@@ -9,6 +9,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -122,4 +123,173 @@ public interface TradeRepository extends JpaRepository<Trade, UUID> {
     long countByUserIdAndAccountIdAndStatus(UUID userId, UUID accountId, TradeStatus status);
 
     long countByUserIdAndStrategyId(UUID userId, UUID strategyId);
+
+    @Query("""
+            SELECT COALESCE(SUM(t.netPnl), 0)
+            FROM Trade t
+            WHERE t.user.id = :userId
+              AND t.account.id = :accountId
+              AND t.status = com.selfedge.entity.TradeStatus.CLOSED
+              AND t.closedAt < :before
+            """)
+    BigDecimal sumClosedNetPnlBefore(
+            @Param("userId") UUID userId,
+            @Param("accountId") UUID accountId,
+            @Param("before") Instant before
+    );
+
+    @Query(
+            value = """
+                    SELECT
+                        COUNT(*) AS totalClosedTrades,
+                        COALESCE(SUM(t.net_pnl), 0) AS netPnl,
+                        COALESCE(SUM(t.gross_pnl), 0) AS grossPnl,
+                        COALESCE(SUM(t.fees), 0) AS totalFees,
+                        COALESCE(SUM(CASE WHEN t.net_pnl > 0 THEN 1 ELSE 0 END), 0) AS wins,
+                        COALESCE(SUM(CASE WHEN t.net_pnl < 0 THEN 1 ELSE 0 END), 0) AS losses,
+                        COALESCE(SUM(CASE WHEN t.net_pnl = 0 THEN 1 ELSE 0 END), 0) AS breakEven,
+                        COALESCE(SUM(CASE WHEN t.net_pnl > 0 THEN t.net_pnl ELSE 0 END), 0) AS grossProfit,
+                        COALESCE(SUM(CASE WHEN t.net_pnl < 0 THEN -t.net_pnl ELSE 0 END), 0) AS grossLoss
+                    FROM trades t
+                    WHERE t.user_id = :userId
+                      AND t.account_id = :accountId
+                      AND t.status = 'CLOSED'
+                      AND t.closed_at >= :from
+                      AND t.closed_at < :to
+                    """,
+            nativeQuery = true
+    )
+    ClosedTradeSummaryProjection aggregateClosedSummaryInRange(
+            @Param("userId") UUID userId,
+            @Param("accountId") UUID accountId,
+            @Param("from") Instant from,
+            @Param("to") Instant to
+    );
+
+    @Query(
+            value = """
+                    SELECT
+                        COUNT(*) AS totalClosedTrades,
+                        COALESCE(SUM(t.net_pnl), 0) AS netPnl,
+                        COALESCE(SUM(t.gross_pnl), 0) AS grossPnl,
+                        COALESCE(SUM(t.fees), 0) AS totalFees,
+                        COALESCE(SUM(CASE WHEN t.net_pnl > 0 THEN 1 ELSE 0 END), 0) AS wins,
+                        COALESCE(SUM(CASE WHEN t.net_pnl < 0 THEN 1 ELSE 0 END), 0) AS losses,
+                        COALESCE(SUM(CASE WHEN t.net_pnl = 0 THEN 1 ELSE 0 END), 0) AS breakEven,
+                        COALESCE(SUM(CASE WHEN t.net_pnl > 0 THEN t.net_pnl ELSE 0 END), 0) AS grossProfit,
+                        COALESCE(SUM(CASE WHEN t.net_pnl < 0 THEN -t.net_pnl ELSE 0 END), 0) AS grossLoss
+                    FROM trades t
+                    WHERE t.user_id = :userId
+                      AND t.account_id = :accountId
+                      AND t.status = 'CLOSED'
+                    """,
+            nativeQuery = true
+    )
+    ClosedTradeSummaryProjection aggregateClosedSummaryAllTime(
+            @Param("userId") UUID userId,
+            @Param("accountId") UUID accountId
+    );
+
+    @Query(
+            value = """
+                    WITH equity_curve AS (
+                        SELECT
+                            t.closed_at,
+                            t.id,
+                            CAST(:startingBalance AS NUMERIC(38,4))
+                                + SUM(t.net_pnl) OVER (
+                                    ORDER BY t.closed_at ASC, t.id ASC
+                                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                                ) AS equity
+                        FROM trades t
+                        WHERE t.user_id = :userId
+                          AND t.account_id = :accountId
+                          AND t.status = 'CLOSED'
+                          AND t.closed_at >= :from
+                          AND t.closed_at < :to
+                    ),
+                    drawdowns AS (
+                        SELECT
+                            equity,
+                            GREATEST(
+                                CAST(:startingBalance AS NUMERIC(38,4)),
+                                MAX(equity) OVER (
+                                    ORDER BY closed_at ASC, id ASC
+                                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                                )
+                            ) AS peak
+                        FROM equity_curve
+                    )
+                    SELECT
+                        COALESCE(MAX(CASE WHEN peak - equity > 0 THEN peak - equity ELSE 0 END), 0) AS maxDrawdownAmount,
+                        MAX(CASE WHEN peak > 0 THEN CAST((peak - equity) * 100 AS NUMERIC(38,10)) / peak ELSE NULL END) AS maxDrawdownPercent
+                    FROM drawdowns
+                    """,
+            nativeQuery = true
+    )
+    MaxDrawdownProjection calculateMaxDrawdownInRange(
+            @Param("userId") UUID userId,
+            @Param("accountId") UUID accountId,
+            @Param("startingBalance") BigDecimal startingBalance,
+            @Param("from") Instant from,
+            @Param("to") Instant to
+    );
+
+    @Query(
+            value = """
+                    WITH equity_curve AS (
+                        SELECT
+                            t.closed_at,
+                            t.id,
+                            CAST(:startingBalance AS NUMERIC(38,4))
+                                + SUM(t.net_pnl) OVER (
+                                    ORDER BY t.closed_at ASC, t.id ASC
+                                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                                ) AS equity
+                        FROM trades t
+                        WHERE t.user_id = :userId
+                          AND t.account_id = :accountId
+                          AND t.status = 'CLOSED'
+                    ),
+                    drawdowns AS (
+                        SELECT
+                            equity,
+                            GREATEST(
+                                CAST(:startingBalance AS NUMERIC(38,4)),
+                                MAX(equity) OVER (
+                                    ORDER BY closed_at ASC, id ASC
+                                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                                )
+                            ) AS peak
+                        FROM equity_curve
+                    )
+                    SELECT
+                        COALESCE(MAX(CASE WHEN peak - equity > 0 THEN peak - equity ELSE 0 END), 0) AS maxDrawdownAmount,
+                        MAX(CASE WHEN peak > 0 THEN CAST((peak - equity) * 100 AS NUMERIC(38,10)) / peak ELSE NULL END) AS maxDrawdownPercent
+                    FROM drawdowns
+                    """,
+            nativeQuery = true
+    )
+    MaxDrawdownProjection calculateMaxDrawdownAllTime(
+            @Param("userId") UUID userId,
+            @Param("accountId") UUID accountId,
+            @Param("startingBalance") BigDecimal startingBalance
+    );
+
+    interface ClosedTradeSummaryProjection {
+        long getTotalClosedTrades();
+        BigDecimal getNetPnl();
+        BigDecimal getGrossPnl();
+        BigDecimal getTotalFees();
+        long getWins();
+        long getLosses();
+        long getBreakEven();
+        BigDecimal getGrossProfit();
+        BigDecimal getGrossLoss();
+    }
+
+    interface MaxDrawdownProjection {
+        BigDecimal getMaxDrawdownAmount();
+        BigDecimal getMaxDrawdownPercent();
+    }
 }
