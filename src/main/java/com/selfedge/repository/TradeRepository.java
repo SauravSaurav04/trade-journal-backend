@@ -292,4 +292,103 @@ public interface TradeRepository extends JpaRepository<Trade, UUID> {
         BigDecimal getMaxDrawdownAmount();
         BigDecimal getMaxDrawdownPercent();
     }
+
+    // Inline derived tables are used instead of a WITH CTE to avoid H2 2.5.x caching
+    // the first bound :timezone value across reused prepared statements while keeping
+    // identical PostgreSQL 16 query semantics and execution.
+    @Query(
+            value = """
+                    SELECT
+                        daily.tradeDate AS tradeDate,
+                        daily.tradeCount AS tradeCount,
+                        daily.dailyNetPnl AS dailyNetPnl,
+                        SUM(daily.dailyNetPnl) OVER (
+                            ORDER BY daily.tradeDate ASC
+                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                        ) AS cumulativeNetPnl,
+                        CAST(:startingBalance AS NUMERIC(38,4))
+                            + SUM(daily.dailyNetPnl) OVER (
+                                ORDER BY daily.tradeDate ASC
+                                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                            ) AS equity
+                    FROM (
+                        SELECT
+                            localized.tradeDate AS tradeDate,
+                            COUNT(*) AS tradeCount,
+                            COALESCE(SUM(localized.netPnl), 0) AS dailyNetPnl
+                        FROM (
+                            SELECT
+                                TO_CHAR(t.closed_at AT TIME ZONE :timezone, 'YYYY-MM-DD') AS tradeDate,
+                                t.net_pnl AS netPnl
+                            FROM trades t
+                            WHERE t.user_id = :userId
+                              AND t.account_id = :accountId
+                              AND t.status = 'CLOSED'
+                              AND t.closed_at >= :from
+                              AND t.closed_at < :to
+                        ) localized
+                        GROUP BY localized.tradeDate
+                    ) daily
+                    ORDER BY daily.tradeDate ASC
+                    """,
+            nativeQuery = true
+    )
+    List<DailyPnlCurvePointProjection> findDailyPnlCurveInRange(
+            @Param("userId") UUID userId,
+            @Param("accountId") UUID accountId,
+            @Param("timezone") String timezone,
+            @Param("startingBalance") BigDecimal startingBalance,
+            @Param("from") Instant from,
+            @Param("to") Instant to
+    );
+
+    @Query(
+            value = """
+                    SELECT
+                        daily.tradeDate AS tradeDate,
+                        daily.tradeCount AS tradeCount,
+                        daily.dailyNetPnl AS dailyNetPnl,
+                        SUM(daily.dailyNetPnl) OVER (
+                            ORDER BY daily.tradeDate ASC
+                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                        ) AS cumulativeNetPnl,
+                        CAST(:startingBalance AS NUMERIC(38,4))
+                            + SUM(daily.dailyNetPnl) OVER (
+                                ORDER BY daily.tradeDate ASC
+                                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                            ) AS equity
+                    FROM (
+                        SELECT
+                            localized.tradeDate AS tradeDate,
+                            COUNT(*) AS tradeCount,
+                            COALESCE(SUM(localized.netPnl), 0) AS dailyNetPnl
+                        FROM (
+                            SELECT
+                                TO_CHAR(t.closed_at AT TIME ZONE :timezone, 'YYYY-MM-DD') AS tradeDate,
+                                t.net_pnl AS netPnl
+                            FROM trades t
+                            WHERE t.user_id = :userId
+                              AND t.account_id = :accountId
+                              AND t.status = 'CLOSED'
+                        ) localized
+                        GROUP BY localized.tradeDate
+                    ) daily
+                    ORDER BY daily.tradeDate ASC
+                    """,
+            nativeQuery = true
+    )
+    List<DailyPnlCurvePointProjection> findDailyPnlCurveAllTime(
+            @Param("userId") UUID userId,
+            @Param("accountId") UUID accountId,
+            @Param("timezone") String timezone,
+            @Param("startingBalance") BigDecimal startingBalance
+    );
+
+    interface DailyPnlCurvePointProjection {
+        String getTradeDate();
+        long getTradeCount();
+        BigDecimal getDailyNetPnl();
+        BigDecimal getCumulativeNetPnl();
+        BigDecimal getEquity();
+    }
 }
