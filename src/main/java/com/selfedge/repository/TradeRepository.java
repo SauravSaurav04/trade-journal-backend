@@ -391,4 +391,53 @@ public interface TradeRepository extends JpaRepository<Trade, UUID> {
         BigDecimal getCumulativeNetPnl();
         BigDecimal getEquity();
     }
+
+    @Query("""
+            SELECT
+                t.id AS id,
+                t.symbol AS symbol,
+                t.netPnl AS netPnl,
+                t.closedAt AS closedAt
+            FROM Trade t
+            WHERE t.user.id = :userId
+              AND t.account.id = :accountId
+              AND t.status = com.selfedge.entity.TradeStatus.CLOSED
+              AND t.netPnl IS NOT NULL
+              AND t.closedAt IS NOT NULL
+              AND t.closedAt >= :from
+              AND t.closedAt < :to
+            ORDER BY t.closedAt ASC, t.id ASC
+            """)
+    List<TradePnlCurvePointProjection> findClosedTradePnlCurveInRange(
+            @Param("userId") UUID userId,
+            @Param("accountId") UUID accountId,
+            @Param("from") Instant from,
+            @Param("to") Instant to
+    );
+
+    @Query("""
+            SELECT
+                t.id AS id,
+                t.symbol AS symbol,
+                t.netPnl AS netPnl,
+                t.closedAt AS closedAt
+            FROM Trade t
+            WHERE t.user.id = :userId
+              AND t.account.id = :accountId
+              AND t.status = com.selfedge.entity.TradeStatus.CLOSED
+              AND t.netPnl IS NOT NULL
+              AND t.closedAt IS NOT NULL
+            ORDER BY t.closedAt ASC, t.id ASC
+            """)
+    List<TradePnlCurvePointProjection> findClosedTradePnlCurveAllTime(
+            @Param("userId") UUID userId,
+            @Param("accountId") UUID accountId
+    );
+
+    interface TradePnlCurvePointProjection {
+        UUID getId();
+        String getSymbol();
+        BigDecimal getNetPnl();
+        Instant getClosedAt();
+    }
 }

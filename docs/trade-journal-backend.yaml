@@ -493,6 +493,61 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
 
+  /api/v1/dashboard/trade-pnl-curve:
+    get:
+      tags:
+        - Dashboard
+      operationId: getDashboardTradePnlCurve
+      summary: Get Dashboard Trade-Level P&L Curve
+      description: >-
+        Returns individual CLOSED trades and their realized net P&L (trades.net_pnl) for a
+        single trading account within the resolved half-open [from, to) period in the
+        requested IANA timezone, ordered deterministically ascending by closedAt ASC, id ASC.
+        Does not aggregate daily or cumulative P&L. Archived accounts remain accessible for
+        historical viewing.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/DashboardAccountIdParam"
+        - $ref: "#/components/parameters/DashboardDateRangeParam"
+        - $ref: "#/components/parameters/DashboardTimezoneParam"
+        - $ref: "#/components/parameters/DashboardFromDateParam"
+        - $ref: "#/components/parameters/DashboardToDateParam"
+      responses:
+        "200":
+          description: Trade-level P&L curve retrieved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TradePnlCurveResponse"
+              example:
+                accountId: 11111111-1111-1111-1111-111111111111
+                currency: USD
+                period:
+                  dateRange: ALL_TIME
+                  timezone: UTC
+                  from: null
+                  to: null
+                trades:
+                  - id: 22222222-2222-2222-2222-222222222222
+                    symbol: EURUSD
+                    netPnl: "-15.0000"
+                    closedAt: "2026-12-01T10:30:00Z"
+                  - id: 33333333-3333-3333-3333-333333333333
+                    symbol: AAPL
+                    netPnl: "120.5000"
+                    closedAt: "2026-12-02T15:00:00Z"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
   /api/v1/dashboard/trade-outcomes:
     get:
       tags:
@@ -1253,6 +1308,54 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PnlCurvePoint"
+
+    TradePnlCurveItem:
+      type: object
+      description: Individual closed trade realized net P&L point for the trade-level P&L curve.
+      required:
+        - id
+        - symbol
+        - netPnl
+        - closedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        symbol:
+          type: string
+          example: EURUSD
+        netPnl:
+          $ref: "#/components/schemas/DecimalScale4"
+          description: Individual trade realized net P&L from trades.net_pnl.
+        closedAt:
+          type: string
+          format: date-time
+          description: UTC timestamp when the trade closed.
+          example: "2026-12-01T10:30:00Z"
+
+    TradePnlCurveResponse:
+      type: object
+      description: Individual closed-trade P&L curve data for a single trading account.
+      required:
+        - accountId
+        - currency
+        - period
+        - trades
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+          example: USD
+        period:
+          $ref: "#/components/schemas/ResolvedDashboardPeriod"
+        trades:
+          type: array
+          items:
+            $ref: "#/components/schemas/TradePnlCurveItem"
 
     TradeOutcomesResponse:
       type: object
