@@ -3,7 +3,7 @@ package com.selfedge.dto.dashboard;
 import com.selfedge.entity.AssetClass;
 import com.selfedge.entity.Strategy;
 import com.selfedge.entity.Trade;
-import com.selfedge.entity.TradeDirection;
+import com.selfedge.entity.TradeSide;
 import com.selfedge.entity.TradeStatus;
 
 import java.math.BigDecimal;
@@ -13,9 +13,10 @@ import java.util.UUID;
 
 public record RecentTradeItem(
         UUID id,
-        String symbol,
+        Long tradeNumber,
+        String instrument,
         AssetClass assetClass,
-        TradeDirection direction,
+        TradeSide side,
         TradeStatus status,
         UUID strategyId,
         String strategyName,
@@ -23,6 +24,7 @@ public record RecentTradeItem(
         String exitPrice,
         String quantity,
         String fees,
+        String swapFee,
         String netPnl,
         String rMultiple,
         Instant openedAt,
@@ -35,9 +37,10 @@ public record RecentTradeItem(
         Strategy strategy = trade.getStrategy();
         return new RecentTradeItem(
                 trade.getId(),
-                trade.getSymbol(),
+                trade.getTradeNumber(),
+                trade.getInstrument(),
                 trade.getAssetClass(),
-                trade.getDirection(),
+                trade.getSide(),
                 trade.getStatus(),
                 strategy != null ? strategy.getId() : null,
                 strategy != null ? strategy.getName() : null,
@@ -45,6 +48,7 @@ public record RecentTradeItem(
                 format(trade.getExitPrice(), PRICE_QUANTITY_SCALE),
                 format(trade.getQuantity(), PRICE_QUANTITY_SCALE),
                 format(trade.getFees(), MONEY_SCALE),
+                format(trade.getSwapFee(), MONEY_SCALE),
                 format(trade.getNetPnl(), MONEY_SCALE),
                 format(trade.getRMultiple(), MONEY_SCALE),
                 trade.getOpenedAt(),

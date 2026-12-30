@@ -5,7 +5,7 @@ import java.util.UUID;
 
 public record TradePnlCurveItem(
         UUID id,
-        String symbol,
+        String instrument,
         String netPnl,
         Instant closedAt
 ) {

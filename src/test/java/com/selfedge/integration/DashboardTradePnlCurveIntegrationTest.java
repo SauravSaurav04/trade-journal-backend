@@ -3,7 +3,7 @@ package com.selfedge.integration;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import com.selfedge.entity.AssetClass;
 import com.selfedge.entity.Trade;
-import com.selfedge.entity.TradeDirection;
+import com.selfedge.entity.TradeSide;
 import com.selfedge.entity.TradingAccount;
 import com.selfedge.entity.TradingAccountType;
 import com.selfedge.entity.User;
@@ -40,6 +40,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -55,6 +57,7 @@ class DashboardTradePnlCurveIntegrationTest {
 
     private static final String ENDPOINT = "/api/v1/dashboard/trade-pnl-curve";
     private static final String EMAIL_SUFFIX = "@trade-pnl-curve-test.local";
+    private final Map<UUID, AtomicLong> tradeNumberSeq = new ConcurrentHashMap<>();
 
     @Autowired
     private MockMvc mockMvc;
@@ -112,17 +115,17 @@ class DashboardTradePnlCurveIntegrationTest {
         // Prior closed trade before range -> EXCLUDED
         saveClosedTrade(user, selectedAccount, "PRIOR",
                 "2026-11-30T22:00:00Z", "2026-11-30T23:59:59Z",
-                "505.0000", "500.0000", "5.0000", "1.00000000");
+                "505.0000", "5.0000", "0.0000");
 
         // Same user, different account -> EXCLUDED
         saveClosedTrade(user, secondAccount, "OTHER_ACC",
                 "2026-12-02T10:00:00Z", "2026-12-02T12:00:00Z",
-                "777.0000", "777.0000", "0.0000", "1.00000000");
+                "777.0000", "0.0000", "0.0000");
 
         // Different user's trade -> NEVER leaks
         saveClosedTrade(otherUser, foreignAccount, "FOREIGN_LEAK",
                 "2026-12-02T10:00:00Z", "2026-12-02T12:00:00Z",
-                "99999.0000", "99999.0000", "0.0000", "1.00000000");
+                "99999.0000", "0.0000", "0.0000");
 
         // OPEN trade in range (null net_pnl and null closed_at) -> EXCLUDED
         saveOpenTrade(user, selectedAccount, "OPEN_NULL_PNL", "2026-12-03T10:00:00Z");
@@ -130,25 +133,25 @@ class DashboardTradePnlCurveIntegrationTest {
         // Exactly at exclusive upper bound (2027-01-01T00:00:00Z) -> EXCLUDED
         saveClosedTrade(user, selectedAccount, "UPPER_BOUND",
                 "2026-12-31T23:00:00Z", "2027-01-01T00:00:00Z",
-                "900.0000", "900.0000", "0.0000", "1.00000000");
+                "900.0000", "0.0000", "0.0000");
 
         // In-range CLOSED trades inserted out of chronological order
-        // Trade 3: positive net_pnl with non-1 FX rate (proves stored net_pnl is used directly)
+        // Trade 3: positive net_pnl with swap credit (gross=612, fees=2, swapFee=-1 -> net=611)
         Trade t3 = saveClosedTrade(user, selectedAccount, "GBPUSD",
                 "2026-12-05T09:00:00Z", "2026-12-05T16:45:00Z",
-                "612.0000", "610.0000", "2.0000", "1.25000000");
+                "612.0000", "2.0000", "-1.0000");
         // Trade 1: exactly at inclusive lower bound (2026-12-01T00:00:00Z), negative net_pnl
         Trade t1 = saveClosedTrade(user, selectedAccount, "EURUSD",
                 "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z",
-                "-12.0000", "-15.0000", "3.0000", "1.10000000");
+                "-12.0000", "3.0000", "0.0000");
         // Trade 2: break-even net_pnl (0.0000)
         Trade t2 = saveClosedTrade(user, selectedAccount, "AAPL",
                 "2026-12-03T14:00:00Z", "2026-12-03T15:30:00Z",
-                "4.0000", "0.0000", "4.0000", "1.00000000");
+                "4.0000", "4.0000", "0.0000");
         // Trade 4: same day as t3, later timestamp -> MUST remain separate (NOT aggregated daily)
         Trade t4 = saveClosedTrade(user, selectedAccount, "MSFT",
                 "2026-12-05T17:00:00Z", "2026-12-05T18:00:00Z",
-                "-178.0000", "-180.5000", "2.5000", "1.00000000");
+                "-178.0000", "2.5000", "0.0000");
 
         String token = jwtService.generateAccessToken(user);
         MvcResult result = mockMvc.perform(get(ENDPOINT)
@@ -168,19 +171,19 @@ class DashboardTradePnlCurveIntegrationTest {
                 .andExpect(jsonPath("$.period.to").value("2027-01-01T00:00:00Z"))
                 .andExpect(jsonPath("$.trades.length()").value(4))
                 .andExpect(jsonPath("$.trades[0].id").value(t1.getId().toString()))
-                .andExpect(jsonPath("$.trades[0].symbol").value("EURUSD"))
+                .andExpect(jsonPath("$.trades[0].instrument").value("EURUSD"))
                 .andExpect(jsonPath("$.trades[0].netPnl").value("-15.0000"))
                 .andExpect(jsonPath("$.trades[0].closedAt").value("2026-12-01T00:00:00Z"))
                 .andExpect(jsonPath("$.trades[1].id").value(t2.getId().toString()))
-                .andExpect(jsonPath("$.trades[1].symbol").value("AAPL"))
+                .andExpect(jsonPath("$.trades[1].instrument").value("AAPL"))
                 .andExpect(jsonPath("$.trades[1].netPnl").value("0.0000"))
                 .andExpect(jsonPath("$.trades[1].closedAt").value("2026-12-03T15:30:00Z"))
                 .andExpect(jsonPath("$.trades[2].id").value(t3.getId().toString()))
-                .andExpect(jsonPath("$.trades[2].symbol").value("GBPUSD"))
-                .andExpect(jsonPath("$.trades[2].netPnl").value("610.0000"))
+                .andExpect(jsonPath("$.trades[2].instrument").value("GBPUSD"))
+                .andExpect(jsonPath("$.trades[2].netPnl").value("611.0000"))
                 .andExpect(jsonPath("$.trades[2].closedAt").value("2026-12-05T16:45:00Z"))
                 .andExpect(jsonPath("$.trades[3].id").value(t4.getId().toString()))
-                .andExpect(jsonPath("$.trades[3].symbol").value("MSFT"))
+                .andExpect(jsonPath("$.trades[3].instrument").value("MSFT"))
                 .andExpect(jsonPath("$.trades[3].netPnl").value("-180.5000"))
                 .andExpect(jsonPath("$.trades[3].closedAt").value("2026-12-05T18:00:00Z"))
                 .andReturn();
@@ -198,6 +201,8 @@ class DashboardTradePnlCurveIntegrationTest {
 
         JsonNode firstTrade = root.get("trades").get(0);
         assertEquals(4, firstTrade.size());
+        assertFalse(firstTrade.has("symbol"));
+        assertTrue(firstTrade.get("instrument").isString());
         assertTrue(firstTrade.get("netPnl").isString());
         assertTrue(firstTrade.get("closedAt").isString());
     }
@@ -215,14 +220,11 @@ class DashboardTradePnlCurveIntegrationTest {
 
         String sameCloseTime = "2026-12-01T10:30:00Z";
         Trade a = saveClosedTrade(user, account, "SYM_A",
-                "2026-12-01T09:00:00Z", sameCloseTime,
-                "10.0000", "10.0000", "0.0000", "1.00000000");
+                "2026-12-01T09:00:00Z", sameCloseTime, "10.0000", "0.0000", "0.0000");
         Trade b = saveClosedTrade(user, account, "SYM_B",
-                "2026-12-01T09:05:00Z", sameCloseTime,
-                "20.0000", "20.0000", "0.0000", "1.00000000");
+                "2026-12-01T09:05:00Z", sameCloseTime, "20.0000", "0.0000", "0.0000");
         Trade c = saveClosedTrade(user, account, "SYM_C",
-                "2026-12-01T09:10:00Z", sameCloseTime,
-                "-30.0000", "-30.0000", "0.0000", "1.00000000");
+                "2026-12-01T09:10:00Z", sameCloseTime, "-30.0000", "0.0000", "0.0000");
 
         // SQL (PostgreSQL and H2) sorts UUID values as unsigned 128-bit values, which matches
         // lexicographical ordering of the canonical UUID string (unlike Java's signed UUID#compareTo).
@@ -259,20 +261,16 @@ class DashboardTradePnlCurveIntegrationTest {
         // 2026-03-08 is DST spring-forward in America/New_York (EST -05:00 -> EDT -04:00)
         // 2026-03-08T04:30:00Z = 2026-03-07 23:30 EST -> excluded for 2026-03-08 NY, included for 2026-03-08 UTC
         Trade preSpring = saveClosedTrade(user, account, "PRE_SPRING",
-                "2026-03-08T04:00:00Z", "2026-03-08T04:30:00Z",
-                "100.0000", "100.0000", "0.0000", "1.00000000");
+                "2026-03-08T04:00:00Z", "2026-03-08T04:30:00Z", "100.0000", "0.0000", "0.0000");
         // 2026-03-08T05:30:00Z = 2026-03-08 01:30 EST -> included for 2026-03-08 NY & UTC
         Trade springStart = saveClosedTrade(user, account, "SPRING_START",
-                "2026-03-08T05:00:00Z", "2026-03-08T05:30:00Z",
-                "200.0000", "200.0000", "0.0000", "1.00000000");
+                "2026-03-08T05:00:00Z", "2026-03-08T05:30:00Z", "200.0000", "0.0000", "0.0000");
         // 2026-03-09T03:30:00Z = 2026-03-08 23:30 EDT -> included for 2026-03-08 NY, excluded for 2026-03-08 UTC
         Trade springEnd = saveClosedTrade(user, account, "SPRING_END",
-                "2026-03-09T03:00:00Z", "2026-03-09T03:30:00Z",
-                "50.0000", "50.0000", "0.0000", "1.00000000");
+                "2026-03-09T03:00:00Z", "2026-03-09T03:30:00Z", "50.0000", "0.0000", "0.0000");
         // 2026-03-09T04:00:00Z = 2026-03-09 00:00 EDT -> exact exclusive upper bound for NY -> excluded
         saveClosedTrade(user, account, "NEXT_DAY_BOUNDARY",
-                "2026-03-09T03:45:00Z", "2026-03-09T04:00:00Z",
-                "-40.0000", "-40.0000", "0.0000", "1.00000000");
+                "2026-03-09T03:45:00Z", "2026-03-09T04:00:00Z", "-40.0000", "0.0000", "0.0000");
 
         String token = jwtService.generateAccessToken(user);
 
@@ -350,8 +348,7 @@ class DashboardTradePnlCurveIntegrationTest {
 
         // Trade exists outside requested CUSTOM window
         saveClosedTrade(user, account, "OLD",
-                "2026-01-10T10:00:00Z", "2026-01-10T12:00:00Z",
-                "250.0000", "250.0000", "0.0000", "1.00000000");
+                "2026-01-10T10:00:00Z", "2026-01-10T12:00:00Z", "250.0000", "0.0000", "0.0000");
 
         mockMvc.perform(get(ENDPOINT)
                         .param("accountId", account.getId().toString())
@@ -486,39 +483,34 @@ class DashboardTradePnlCurveIntegrationTest {
     private Trade saveClosedTrade(
             User user,
             TradingAccount account,
-            String symbol,
+            String instrument,
             String openedAt,
             String closedAt,
             String grossPnl,
-            String netPnl,
             String fees,
-            String conversionRate
+            String swapFee
     ) {
+        BigDecimal entry = new BigDecimal("1000.00000000");
+        BigDecimal exit = entry.add(new BigDecimal(grossPnl));
         Trade trade = new Trade(
-                user, account, null, symbol, AssetClass.FOREX, TradeDirection.LONG,
-                new BigDecimal("100.00"), new BigDecimal("10.00"), BigDecimal.ONE,
-                account.getCurrency(), new BigDecimal(conversionRate),
-                null, null, new BigDecimal(fees), null,
+                user, account, null, nextTradeNumber(account.getId()), instrument, AssetClass.FOREX, TradeSide.BUY,
+                entry, BigDecimal.ONE, null, null, new BigDecimal(fees), new BigDecimal(swapFee), null,
                 Instant.parse(openedAt), null
         );
-        trade.close(
-                new BigDecimal("110.00"),
-                Instant.parse(closedAt),
-                new BigDecimal(grossPnl),
-                new BigDecimal(netPnl),
-                null
-        );
+        trade.close(exit, Instant.parse(closedAt));
         return tradeRepository.saveAndFlush(trade);
     }
 
-    private void saveOpenTrade(User user, TradingAccount account, String symbol, String openedAt) {
+    private void saveOpenTrade(User user, TradingAccount account, String instrument, String openedAt) {
         tradeRepository.saveAndFlush(new Trade(
-                user, account, null, symbol, AssetClass.STOCK, TradeDirection.LONG,
-                new BigDecimal("100.00"), BigDecimal.ONE, BigDecimal.ONE,
-                account.getCurrency(), BigDecimal.ONE,
-                null, null, BigDecimal.ZERO, null,
+                user, account, null, nextTradeNumber(account.getId()), instrument, AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("100.00"), BigDecimal.ONE, null, null, BigDecimal.ZERO, BigDecimal.ZERO, null,
                 Instant.parse(openedAt), null
         ));
+    }
+
+    private long nextTradeNumber(UUID accountId) {
+        return tradeNumberSeq.computeIfAbsent(accountId, ignored -> new AtomicLong(0)).incrementAndGet();
     }
 
     private String createExpiredJwt(UUID userId, String email) {

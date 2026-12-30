@@ -9,6 +9,7 @@ public record DashboardSummaryResponse(
         String netPnl,
         String grossPnl,
         String totalFees,
+        String totalSwapFees,
         String winRate,
         String riskRewardRatio,
         String profitFactor,

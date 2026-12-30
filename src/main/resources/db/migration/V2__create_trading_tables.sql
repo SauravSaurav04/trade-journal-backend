@@ -6,6 +6,7 @@ CREATE TABLE trading_accounts (
     account_type VARCHAR(32) NOT NULL,
     currency VARCHAR(3) NOT NULL DEFAULT 'USD',
     initial_balance NUMERIC(19,4) NOT NULL DEFAULT 0,
+    next_trade_number BIGINT NOT NULL DEFAULT 1,
     archived BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
@@ -17,7 +18,8 @@ CREATE TABLE trading_accounts (
     CONSTRAINT chk_trading_accounts_currency CHECK (
         CHAR_LENGTH(currency) = 3 AND currency = UPPER(currency)
     ),
-    CONSTRAINT chk_trading_accounts_initial_balance_non_negative CHECK (initial_balance >= 0)
+    CONSTRAINT chk_trading_accounts_initial_balance_non_negative CHECK (initial_balance >= 0),
+    CONSTRAINT chk_trading_accounts_next_trade_number_min CHECK (next_trade_number >= 1)
 );
 
 CREATE INDEX idx_trading_accounts_user_archived
@@ -40,24 +42,22 @@ CREATE TABLE trades (
     user_id UUID NOT NULL,
     account_id UUID NOT NULL,
     strategy_id UUID,
-    symbol VARCHAR(32) NOT NULL,
+    trade_number BIGINT NOT NULL,
+    instrument VARCHAR(32) NOT NULL,
     asset_class VARCHAR(32) NOT NULL,
-    direction VARCHAR(16) NOT NULL,
+    side VARCHAR(16) NOT NULL,
     status VARCHAR(16) NOT NULL,
     entry_price NUMERIC(19,8) NOT NULL,
     exit_price NUMERIC(19,8),
     quantity NUMERIC(19,8) NOT NULL,
-    contract_multiplier NUMERIC(19,8) NOT NULL,
-    quote_currency VARCHAR(3) NOT NULL,
-    -- Conversion rate from quote_currency into the trading account's currency.
-    -- Same-currency trades (quote_currency = trading_accounts.currency) must use 1.
-    pnl_conversion_rate NUMERIC(19,8) NOT NULL,
     stop_loss NUMERIC(19,8),
     take_profit NUMERIC(19,8),
     fees NUMERIC(19,4) NOT NULL DEFAULT 0,
+    -- Positive swap_fee represents a charge; negative swap_fee represents a credit.
+    swap_fee NUMERIC(19,4) NOT NULL DEFAULT 0,
     gross_pnl NUMERIC(19,4),
     net_pnl NUMERIC(19,4),
-    initial_risk_amount NUMERIC(19,4),
+    planned_risk NUMERIC(19,4),
     r_multiple NUMERIC(10,4),
     opened_at TIMESTAMP WITH TIME ZONE NOT NULL,
     closed_at TIMESTAMP WITH TIME ZONE,
@@ -77,24 +77,21 @@ CREATE TABLE trades (
     -- Required future service-layer rule: validate strategy.user_id == trade.user_id whenever strategy_id is set.
     CONSTRAINT fk_trades_strategy FOREIGN KEY (strategy_id)
         REFERENCES strategies (id) ON DELETE SET NULL,
+    CONSTRAINT uk_trades_account_trade_number UNIQUE (account_id, trade_number),
+    CONSTRAINT chk_trades_trade_number_positive CHECK (trade_number > 0),
     CONSTRAINT chk_trades_asset_class CHECK (
-        asset_class IN ('STOCK', 'OPTIONS', 'FOREX', 'CRYPTO', 'FUTURES', 'OTHER')
+        asset_class IN ('STOCK', 'OPTIONS', 'FOREX', 'CRYPTO', 'FUTURES', 'COMMODITY', 'INDEX', 'OTHER')
     ),
-    CONSTRAINT chk_trades_direction CHECK (direction IN ('LONG', 'SHORT')),
+    CONSTRAINT chk_trades_side CHECK (side IN ('BUY', 'SELL')),
     CONSTRAINT chk_trades_status CHECK (status IN ('OPEN', 'CLOSED')),
-    CONSTRAINT chk_trades_quote_currency CHECK (
-        CHAR_LENGTH(quote_currency) = 3 AND quote_currency = UPPER(quote_currency)
-    ),
     CONSTRAINT chk_trades_entry_price_positive CHECK (entry_price > 0),
     CONSTRAINT chk_trades_exit_price_positive CHECK (exit_price IS NULL OR exit_price > 0),
     CONSTRAINT chk_trades_stop_loss_positive CHECK (stop_loss IS NULL OR stop_loss > 0),
     CONSTRAINT chk_trades_take_profit_positive CHECK (take_profit IS NULL OR take_profit > 0),
     CONSTRAINT chk_trades_quantity_positive CHECK (quantity > 0),
-    CONSTRAINT chk_trades_contract_multiplier_positive CHECK (contract_multiplier > 0),
-    CONSTRAINT chk_trades_pnl_conversion_rate_positive CHECK (pnl_conversion_rate > 0),
     CONSTRAINT chk_trades_fees_non_negative CHECK (fees >= 0),
-    CONSTRAINT chk_trades_initial_risk_non_negative CHECK (
-        initial_risk_amount IS NULL OR initial_risk_amount >= 0
+    CONSTRAINT chk_trades_planned_risk_non_negative CHECK (
+        planned_risk IS NULL OR planned_risk >= 0
     ),
     CONSTRAINT chk_trades_closed_at_gte_opened_at CHECK (
         closed_at IS NULL OR closed_at >= opened_at
@@ -106,6 +103,7 @@ CREATE TABLE trades (
             AND closed_at IS NULL
             AND gross_pnl IS NULL
             AND net_pnl IS NULL
+            AND r_multiple IS NULL
         )
         OR
         (

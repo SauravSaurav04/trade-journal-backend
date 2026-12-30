@@ -3,7 +3,7 @@ package com.selfedge.integration;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import com.selfedge.entity.AssetClass;
 import com.selfedge.entity.Trade;
-import com.selfedge.entity.TradeDirection;
+import com.selfedge.entity.TradeSide;
 import com.selfedge.entity.TradingAccount;
 import com.selfedge.entity.TradingAccountType;
 import com.selfedge.entity.User;
@@ -35,7 +35,10 @@ import javax.crypto.spec.SecretKeySpec;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -49,6 +52,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class DashboardSummaryIntegrationTest {
 
     private static final String ENDPOINT = "/api/v1/dashboard/summary";
+    private final Map<UUID, AtomicLong> tradeNumberSeq = new ConcurrentHashMap<>();
 
     @Autowired
     private MockMvc mockMvc;
@@ -103,35 +107,35 @@ class DashboardSummaryIntegrationTest {
         // Prior closed trade (before 2026-12-01) -> adds +500.0000 to startingBalance (25500.0000)
         saveClosedTrade(user, account, "PRIOR",
                 "2026-11-20T10:00:00Z", "2026-11-20T12:00:00Z",
-                "505.0000", "500.0000", "5.0000", "1.00000000");
+                "505.0000", "5.0000", "0.0000");
 
         // Another user's closed trade in range -> must NEVER leak
         saveClosedTrade(otherUser, otherAccount, "LEAK",
                 "2026-12-05T10:00:00Z", "2026-12-05T11:00:00Z",
-                "99999.0000", "99999.0000", "0.0000", "1.00000000");
+                "99999.0000", "0.0000", "0.0000");
 
         // In-range closed trades for CUSTOM 2026-12-01..2026-12-31 UTC:
-        // 1. WIN (non-1 FX conversion rate to verify rate is NOT applied twice): gross=1010, fees=10, net=1000
+        // 1. WIN with positive swapFee (charge): gross=1015, fees=10, swapFee=5 -> net=1000
         saveClosedTrade(user, account, "EUR/USD",
                 "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z", // exactly at inclusive from
-                "1010.0000", "1000.0000", "10.0000", "1.10000000");
+                "1015.0000", "10.0000", "5.0000");
         // 2. LOSS (intraday dip after #1): equity 26500 -> 26000 (dd 500)
         saveClosedTrade(user, account, "AAPL",
                 "2026-12-02T14:00:00Z", "2026-12-02T15:00:00Z",
-                "-495.0000", "-500.0000", "5.0000", "1.00000000");
-        // 3. WIN (recovers on same day!): equity 26000 -> 27200 (new peak 27200)
+                "-495.0000", "5.0000", "0.0000");
+        // 3. WIN with negative swapFee (credit): gross=1203, fees=5, swapFee=-2 -> net=1200
         saveClosedTrade(user, account, "MSFT",
                 "2026-12-02T16:00:00Z", "2026-12-02T17:00:00Z",
-                "1205.0000", "1200.0000", "5.0000", "1.00000000");
-        // 4. BREAKEVEN: net=0, fees=2.5000
+                "1203.0000", "5.0000", "-2.0000");
+        // 4. BREAKEVEN: gross=2.5000, fees=2.5000, swapFee=0 -> net=0
         saveClosedTrade(user, account, "SPY",
                 "2026-12-03T10:00:00Z", "2026-12-03T11:00:00Z",
-                "2.5000", "0.0000", "2.5000", "1.00000000");
+                "2.5000", "2.5000", "0.0000");
 
         // Trade closing exactly at exclusive upper bound (2027-01-01T00:00:00Z) -> must be EXCLUDED
         saveClosedTrade(user, account, "BOUNDARY",
                 "2026-12-31T23:00:00Z", "2027-01-01T00:00:00Z",
-                "900.0000", "900.0000", "0.0000", "1.00000000");
+                "900.0000", "0.0000", "0.0000");
 
         // Open trade outside date range -> MUST still count in openTradesCount (independent of range)
         saveOpenTrade(user, account, "NVDA", "2025-05-01T10:00:00Z");
@@ -140,15 +144,15 @@ class DashboardSummaryIntegrationTest {
         // startingBalance = 25000 + 500 = 25500.0000
         // closed in range = 4 (wins=2, losses=1, breakEven=1)
         // grossProfit = 1000 + 1200 = 2200.0000, grossLoss = 500.0000
-        // netPnl = 1700.0000, grossPnl = 1010 - 495 + 1205 + 2.5 = 1722.5000, totalFees = 22.5000
+        // grossPnl = 1015 - 495 + 1203 + 2.5 = 1725.5000
+        // totalFees = 22.5000, totalSwapFees = 5.0000 + (-2.0000) = 3.0000
+        // netPnl = 1700.0000 (1725.5000 - 22.5000 - 3.0000; NOT double-subtracted)
         // endingBalance = 25500 + 1700 = 27200.0000
         // winRate = 2 / 4 * 100 = 50.00
         // avgWin = 1100, avgLoss = 500 -> riskRewardRatio = 2.20
         // profitFactor = 2200 / 500 = 4.40 (infinite=false)
         // expectancy = 1700 / 4 = 425.0000
         // returnPercent = 1700 / 25500 * 100 = 6.6666... -> 6.67
-        // trade-level equity: 25500 -> 26500 (peak 26500, dd 0) -> 26000 (peak 26500, dd 500, 1.8867...% -> 1.89)
-        //   -> 27200 (peak 27200, dd 0) -> 27200 (peak 27200, dd 0)
         // maxDrawdownAmount = 500.0000, maxDrawdownPercent = 1.89
 
         String token = jwtService.generateAccessToken(user);
@@ -168,8 +172,9 @@ class DashboardSummaryIntegrationTest {
                 .andExpect(jsonPath("$.period.from").value("2026-12-01T00:00:00Z"))
                 .andExpect(jsonPath("$.period.to").value("2027-01-01T00:00:00Z"))
                 .andExpect(jsonPath("$.netPnl").value("1700.0000"))
-                .andExpect(jsonPath("$.grossPnl").value("1722.5000"))
+                .andExpect(jsonPath("$.grossPnl").value("1725.5000"))
                 .andExpect(jsonPath("$.totalFees").value("22.5000"))
+                .andExpect(jsonPath("$.totalSwapFees").value("3.0000"))
                 .andExpect(jsonPath("$.winRate").value("50.00"))
                 .andExpect(jsonPath("$.riskRewardRatio").value("2.20"))
                 .andExpect(jsonPath("$.profitFactor").value("4.40"))
@@ -186,6 +191,8 @@ class DashboardSummaryIntegrationTest {
 
         JsonNode root = objectMapper.readTree(result.getResponse().getContentAsString());
         assertTrue(root.get("netPnl").isString());
+        assertTrue(root.get("totalFees").isString());
+        assertTrue(root.get("totalSwapFees").isString());
         assertTrue(root.get("winRate").isString());
         assertTrue(root.get("riskRewardRatio").isString());
         assertTrue(root.get("profitFactor").isString());
@@ -212,6 +219,7 @@ class DashboardSummaryIntegrationTest {
                 .andExpect(jsonPath("$.netPnl").value("0.0000"))
                 .andExpect(jsonPath("$.grossPnl").value("0.0000"))
                 .andExpect(jsonPath("$.totalFees").value("0.0000"))
+                .andExpect(jsonPath("$.totalSwapFees").value("0.0000"))
                 .andExpect(jsonPath("$.profitFactorInfinite").value(false))
                 .andExpect(jsonPath("$.totalClosedTrades").value(0))
                 .andExpect(jsonPath("$.openTradesCount").value(1))
@@ -243,7 +251,7 @@ class DashboardSummaryIntegrationTest {
         ));
         saveClosedTrade(user, winOnly, "WIN1",
                 "2026-12-01T10:00:00Z", "2026-12-01T12:00:00Z",
-                "300.0000", "295.0000", "5.0000", "1.00000000");
+                "300.0000", "5.0000", "0.0000");
 
         String token = jwtService.generateAccessToken(user);
         MvcResult winOnlyRes = mockMvc.perform(get(ENDPOINT)
@@ -266,7 +274,7 @@ class DashboardSummaryIntegrationTest {
         ));
         saveClosedTrade(user, zeroBal, "LOSS1",
                 "2026-12-01T10:00:00Z", "2026-12-01T12:00:00Z",
-                "-200.0000", "-200.0000", "0.0000", "1.00000000");
+                "-200.0000", "0.0000", "0.0000");
 
         MvcResult zeroRes = mockMvc.perform(get(ENDPOINT)
                         .param("accountId", zeroBal.getId().toString())
@@ -288,7 +296,7 @@ class DashboardSummaryIntegrationTest {
         ));
         saveClosedTrade(user, firstLoss, "FIRSTLOSS",
                 "2026-12-01T10:00:00Z", "2026-12-01T12:00:00Z",
-                "-500.0000", "-500.0000", "0.0000", "1.00000000");
+                "-500.0000", "0.0000", "0.0000");
 
         mockMvc.perform(get(ENDPOINT)
                         .param("accountId", firstLoss.getId().toString())
@@ -297,6 +305,30 @@ class DashboardSummaryIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.performance.maxDrawdownAmount").value("500.0000"))
                 .andExpect(jsonPath("$.performance.maxDrawdownPercent").value("5.00"));
+
+        // Case 4: Net negative totalSwapFees (net swap credit) aggregated independently from totalFees
+        // Trade A: gross=120, fees=3.0000, swapFee=-4.5000 -> net=121.5000
+        // Trade B: gross=80, fees=2.0000, swapFee=1.0000 -> net=77.0000
+        // Totals: grossPnl=200.0000, totalFees=5.0000, totalSwapFees=-3.5000, netPnl=198.5000
+        TradingAccount swapCredit = tradingAccountRepository.saveAndFlush(new TradingAccount(
+                user, "Swap Credit", null, TradingAccountType.LIVE, "USD", new BigDecimal("10000.0000")
+        ));
+        saveClosedTrade(user, swapCredit, "SWAPA",
+                "2026-12-01T10:00:00Z", "2026-12-01T12:00:00Z",
+                "120.0000", "3.0000", "-4.5000");
+        saveClosedTrade(user, swapCredit, "SWAPB",
+                "2026-12-02T10:00:00Z", "2026-12-02T12:00:00Z",
+                "80.0000", "2.0000", "1.0000");
+
+        mockMvc.perform(get(ENDPOINT)
+                        .param("accountId", swapCredit.getId().toString())
+                        .param("dateRange", "ALL_TIME")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.grossPnl").value("200.0000"))
+                .andExpect(jsonPath("$.totalFees").value("5.0000"))
+                .andExpect(jsonPath("$.totalSwapFees").value("-3.5000"))
+                .andExpect(jsonPath("$.netPnl").value("198.5000"));
     }
 
     @Test
@@ -309,11 +341,11 @@ class DashboardSummaryIntegrationTest {
         // 2026-12-01T02:00:00Z is 2026-11-30 21:00 EST (America/New_York) -> BEFORE 2026-12-01 local!
         saveClosedTrade(user, account, "PREV_LOCAL_DAY",
                 "2026-12-01T01:00:00Z", "2026-12-01T02:00:00Z",
-                "400.0000", "400.0000", "0.0000", "1.00000000");
+                "400.0000", "0.0000", "0.0000");
         // 2026-12-01T06:00:00Z is 2026-12-01 01:00 EST -> INSIDE 2026-12-01 local!
         saveClosedTrade(user, account, "SAME_LOCAL_DAY",
                 "2026-12-01T05:30:00Z", "2026-12-01T06:00:00Z",
-                "150.0000", "150.0000", "0.0000", "1.00000000");
+                "150.0000", "0.0000", "0.0000");
 
         String token = jwtService.generateAccessToken(user);
         mockMvc.perform(get(ENDPOINT)
@@ -419,39 +451,34 @@ class DashboardSummaryIntegrationTest {
     private void saveClosedTrade(
             User user,
             TradingAccount account,
-            String symbol,
+            String instrument,
             String openedAt,
             String closedAt,
             String grossPnl,
-            String netPnl,
             String fees,
-            String conversionRate
+            String swapFee
     ) {
+        BigDecimal entry = new BigDecimal("1000.00000000");
+        BigDecimal exit = entry.add(new BigDecimal(grossPnl));
         Trade trade = new Trade(
-                user, account, null, symbol, AssetClass.STOCK, TradeDirection.LONG,
-                new BigDecimal("100.00"), new BigDecimal("10.00"), BigDecimal.ONE,
-                account.getCurrency(), new BigDecimal(conversionRate),
-                null, null, new BigDecimal(fees), null,
+                user, account, null, nextTradeNumber(account.getId()), instrument, AssetClass.STOCK, TradeSide.BUY,
+                entry, BigDecimal.ONE, null, null, new BigDecimal(fees), new BigDecimal(swapFee), null,
                 Instant.parse(openedAt), null
         );
-        trade.close(
-                new BigDecimal("110.00"),
-                Instant.parse(closedAt),
-                new BigDecimal(grossPnl),
-                new BigDecimal(netPnl),
-                null
-        );
+        trade.close(exit, Instant.parse(closedAt));
         tradeRepository.saveAndFlush(trade);
     }
 
-    private void saveOpenTrade(User user, TradingAccount account, String symbol, String openedAt) {
+    private void saveOpenTrade(User user, TradingAccount account, String instrument, String openedAt) {
         tradeRepository.saveAndFlush(new Trade(
-                user, account, null, symbol, AssetClass.STOCK, TradeDirection.LONG,
-                new BigDecimal("100.00"), BigDecimal.ONE, BigDecimal.ONE,
-                account.getCurrency(), BigDecimal.ONE,
-                null, null, BigDecimal.ZERO, null,
+                user, account, null, nextTradeNumber(account.getId()), instrument, AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("100.00"), BigDecimal.ONE, null, null, BigDecimal.ZERO, BigDecimal.ZERO, null,
                 Instant.parse(openedAt), null
         ));
+    }
+
+    private long nextTradeNumber(UUID accountId) {
+        return tradeNumberSeq.computeIfAbsent(accountId, ignored -> new AtomicLong(0)).incrementAndGet();
     }
 
     private String createExpiredJwt(UUID userId, String email) {

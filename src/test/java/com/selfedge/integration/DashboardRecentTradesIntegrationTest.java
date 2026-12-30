@@ -4,7 +4,7 @@ import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import com.selfedge.entity.AssetClass;
 import com.selfedge.entity.Strategy;
 import com.selfedge.entity.Trade;
-import com.selfedge.entity.TradeDirection;
+import com.selfedge.entity.TradeSide;
 import com.selfedge.entity.TradingAccount;
 import com.selfedge.entity.TradingAccountType;
 import com.selfedge.entity.User;
@@ -43,7 +43,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -58,6 +61,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class DashboardRecentTradesIntegrationTest {
 
     private static final String ENDPOINT = "/api/v1/dashboard/recent-trades";
+    private final Map<UUID, AtomicLong> tradeNumberSeq = new ConcurrentHashMap<>();
 
     @Autowired
     private MockMvc mockMvc;
@@ -127,38 +131,38 @@ class DashboardRecentTradesIntegrationTest {
         Strategy s4 = strategyRepository.saveAndFlush(new Strategy(user, "Momentum Flag", null));
 
         // Older trades (excluded by top-5 limit)
-        saveClosedTrade(user, account, s1, "OLD1", AssetClass.STOCK, TradeDirection.LONG,
-                "100.00", "105.00", "10", "1.00", "49.00", "1.00",
+        saveClosedTrade(user, account, s1, "OLD1", AssetClass.STOCK, TradeSide.BUY,
+                "100.00", "105.00", "10", "1.00", "0.00", "50.00",
                 "2025-01-01T10:00:00Z", "2025-01-01T12:00:00Z");
-        saveClosedTrade(user, account, s2, "OLD2", AssetClass.STOCK, TradeDirection.SHORT,
-                "100.00", "98.00", "10", "1.00", "19.00", "0.50",
+        saveClosedTrade(user, account, s2, "OLD2", AssetClass.STOCK, TradeSide.SELL,
+                "100.00", "98.00", "10", "1.00", "0.00", "40.00",
                 "2026-01-01T10:00:00Z", "2026-01-01T12:00:00Z");
 
         // Trade in another account of same user and another user -> must NEVER appear
-        saveOpenTrade(user, secondAccount, null, "OTHER_ACC", AssetClass.STOCK, TradeDirection.LONG,
-                "50.00", "1", "0.00", "2026-12-28T20:00:00Z");
-        saveOpenTrade(otherUser, otherAccount, null, "LEAK", AssetClass.STOCK, TradeDirection.LONG,
-                "50.00", "1", "0.00", "2026-12-28T21:00:00Z");
+        saveOpenTrade(user, secondAccount, null, "OTHER_ACC", AssetClass.STOCK, TradeSide.BUY,
+                "50.00", "1", "0.00", "0.00", "2026-12-28T20:00:00Z");
+        saveOpenTrade(otherUser, otherAccount, null, "LEAK", AssetClass.STOCK, TradeSide.BUY,
+                "50.00", "1", "0.00", "0.00", "2026-12-28T21:00:00Z");
 
         // Latest 5 trades for account (including tie on openedAt, OPEN & CLOSED, nullable strategy):
-        // Oldest of the 5: CLOSED with strategy s1
-        Trade t5 = saveClosedTrade(user, account, s1, "AAPL", AssetClass.STOCK, TradeDirection.LONG,
-                "190.50", "195.00", "50", "2.50", "222.50", "2.2250",
+        // Oldest of the 5: CLOSED with strategy s1; gross = (195-190.5)*50 = 225, net = 225 - 2.5 - 1 = 221.5000, R = 2.2150
+        Trade t5 = saveClosedTrade(user, account, s1, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                "190.50", "195.00", "50", "2.50", "1.00", "100.00",
                 "2026-12-20T14:35:00Z", "2026-12-20T16:10:00Z");
         // Tie pair at 2026-12-25T10:00:00Z -> ordered by unsigned UUID id DESC
-        Trade tieA = saveClosedTrade(user, account, s2, "MSFT", AssetClass.STOCK, TradeDirection.SHORT,
-                "420.1234", "415.00", "10", "2.00", "49.2340", null,
+        Trade tieA = saveClosedTrade(user, account, s2, "MSFT", AssetClass.STOCK, TradeSide.SELL,
+                "420.1234", "415.00", "10", "2.00", "-0.50", null,
                 "2026-12-25T10:00:00Z", "2026-12-25T11:00:00Z");
-        Trade tieB = saveClosedTrade(user, account, s3, "NVDA", AssetClass.STOCK, TradeDirection.LONG,
-                "130.00", "135.00", "20", "1.50", "98.50", "1.9700",
+        Trade tieB = saveClosedTrade(user, account, s3, "NVDA", AssetClass.STOCK, TradeSide.BUY,
+                "130.00", "135.00", "20", "1.50", "0.00", "50.00",
                 "2026-12-25T10:00:00Z", "2026-12-25T12:00:00Z");
         // 2nd newest: CLOSED with strategy s4
-        Trade t2 = saveClosedTrade(user, account, s4, "TSLA", AssetClass.OPTIONS, TradeDirection.LONG,
-                "5.25", "7.50", "2", "1.30", "448.70", "3.00",
+        Trade t2 = saveClosedTrade(user, account, s4, "TSLA", AssetClass.OPTIONS, TradeSide.BUY,
+                "5.25", "7.50", "2", "1.30", "0.00", "1.50",
                 "2026-12-27T14:00:00Z", "2026-12-27T15:00:00Z");
-        // Newest: OPEN with null strategy, null exitPrice, null netPnl, null rMultiple, null closedAt
-        Trade t1 = saveOpenTrade(user, account, null, "EUR/USD", AssetClass.FOREX, TradeDirection.SHORT,
-                "1.08451234", "100000", "7.50", "2026-12-28T09:00:00Z");
+        // Newest: OPEN with null strategy, null exitPrice, null netPnl, null rMultiple, null closedAt, negative swapFee
+        Trade t1 = saveOpenTrade(user, account, null, "EUR/USD", AssetClass.FOREX, TradeSide.SELL,
+                "1.08451234", "100000", "7.50", "-1.25", "2026-12-28T09:00:00Z");
 
         List<UUID> expectedTies = List.of(tieA.getId(), tieB.getId()).stream()
                 .sorted(Comparator.comparing(UUID::toString).reversed())
@@ -201,9 +205,10 @@ class DashboardRecentTradesIntegrationTest {
 
         // Verify newest OPEN trade with nullable fields explicitly serialized as null
         JsonNode newest = trades.get(0);
-        assertEquals("EUR/USD", newest.get("symbol").asString());
+        assertEquals(t1.getTradeNumber().longValue(), newest.get("tradeNumber").asLong());
+        assertEquals("EUR/USD", newest.get("instrument").asString());
         assertEquals("FOREX", newest.get("assetClass").asString());
-        assertEquals("SHORT", newest.get("direction").asString());
+        assertEquals("SELL", newest.get("side").asString());
         assertEquals("OPEN", newest.get("status").asString());
         assertTrue(newest.has("strategyId") && newest.get("strategyId").isNull());
         assertTrue(newest.has("strategyName") && newest.get("strategyName").isNull());
@@ -212,16 +217,22 @@ class DashboardRecentTradesIntegrationTest {
         assertTrue(newest.has("exitPrice") && newest.get("exitPrice").isNull());
         assertEquals("100000.00000000", newest.get("quantity").asString());
         assertEquals("7.5000", newest.get("fees").asString());
+        assertEquals("-1.2500", newest.get("swapFee").asString());
+        assertTrue(newest.get("swapFee").isString());
         assertTrue(newest.has("netPnl") && newest.get("netPnl").isNull());
         assertTrue(newest.has("rMultiple") && newest.get("rMultiple").isNull());
         assertEquals("2026-12-28T09:00:00Z", newest.get("openedAt").asString());
         assertTrue(newest.has("closedAt") && newest.get("closedAt").isNull());
+        assertFalse(newest.has("symbol"));
+        assertFalse(newest.has("direction"));
         assertFalse(newest.has("user"));
         assertFalse(newest.has("userId"));
 
         // Verify oldest of the 5 (CLOSED with strategy details and exact decimal string scales)
         JsonNode fifth = trades.get(4);
-        assertEquals("AAPL", fifth.get("symbol").asString());
+        assertEquals(t5.getTradeNumber().longValue(), fifth.get("tradeNumber").asLong());
+        assertEquals("AAPL", fifth.get("instrument").asString());
+        assertEquals("BUY", fifth.get("side").asString());
         assertEquals("CLOSED", fifth.get("status").asString());
         assertEquals(s1.getId().toString(), fifth.get("strategyId").asString());
         assertEquals("Opening Range Breakout", fifth.get("strategyName").asString());
@@ -229,8 +240,9 @@ class DashboardRecentTradesIntegrationTest {
         assertEquals("195.00000000", fifth.get("exitPrice").asString());
         assertEquals("50.00000000", fifth.get("quantity").asString());
         assertEquals("2.5000", fifth.get("fees").asString());
-        assertEquals("222.5000", fifth.get("netPnl").asString());
-        assertEquals("2.2250", fifth.get("rMultiple").asString());
+        assertEquals("1.0000", fifth.get("swapFee").asString());
+        assertEquals("221.5000", fifth.get("netPnl").asString());
+        assertEquals("2.2150", fifth.get("rMultiple").asString());
         assertEquals("2026-12-20T14:35:00Z", fifth.get("openedAt").asString());
         assertEquals("2026-12-20T16:10:00Z", fifth.get("closedAt").asString());
     }
@@ -244,10 +256,10 @@ class DashboardRecentTradesIntegrationTest {
         TradingAccount twoAcc = tradingAccountRepository.saveAndFlush(new TradingAccount(
                 user, "Two Trades", null, TradingAccountType.LIVE, "EUR", new BigDecimal("10000.0000")
         ));
-        saveOpenTrade(user, twoAcc, null, "BTC", AssetClass.CRYPTO, TradeDirection.LONG,
-                "95000.00", "0.1", "5.00", "2026-12-28T08:00:00Z");
-        saveClosedTrade(user, twoAcc, null, "ETH", AssetClass.CRYPTO, TradeDirection.LONG,
-                "3000.00", "3100.00", "1", "2.00", "98.00", null,
+        saveOpenTrade(user, twoAcc, null, "BTC", AssetClass.CRYPTO, TradeSide.BUY,
+                "95000.00", "0.1", "5.00", "0.00", "2026-12-28T08:00:00Z");
+        saveClosedTrade(user, twoAcc, null, "ETH", AssetClass.CRYPTO, TradeSide.BUY,
+                "3000.00", "3100.00", "1", "2.00", "0.00", null,
                 "2026-12-27T08:00:00Z", "2026-12-27T10:00:00Z");
 
         String token = jwtService.generateAccessToken(user);
@@ -267,8 +279,8 @@ class DashboardRecentTradesIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.currency").value("EUR"))
                 .andExpect(jsonPath("$.trades.length()").value(2))
-                .andExpect(jsonPath("$.trades[0].symbol").value("BTC"))
-                .andExpect(jsonPath("$.trades[1].symbol").value("ETH"));
+                .andExpect(jsonPath("$.trades[0].instrument").value("BTC"))
+                .andExpect(jsonPath("$.trades[1].instrument").value("ETH"));
     }
 
     @Test
@@ -281,8 +293,8 @@ class DashboardRecentTradesIntegrationTest {
         ));
         archivedA.archive();
         tradingAccountRepository.saveAndFlush(archivedA);
-        saveOpenTrade(userA, archivedA, null, "ES", AssetClass.FUTURES, TradeDirection.LONG,
-                "5800.00", "1", "4.50", "2026-10-01T14:00:00Z");
+        saveOpenTrade(userA, archivedA, null, "ES", AssetClass.FUTURES, TradeSide.BUY,
+                "5800.00", "1", "4.50", "0.00", "2026-10-01T14:00:00Z");
 
         String tokenA = jwtService.generateAccessToken(userA);
         String tokenB = jwtService.generateAccessToken(userB);
@@ -293,7 +305,7 @@ class DashboardRecentTradesIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.trades.length()").value(1))
-                .andExpect(jsonPath("$.trades[0].symbol").value("ES"));
+                .andExpect(jsonPath("$.trades[0].instrument").value("ES"));
 
         // Another user's account -> 404
         mockMvc.perform(get(ENDPOINT)
@@ -348,33 +360,26 @@ class DashboardRecentTradesIntegrationTest {
             User user,
             TradingAccount account,
             Strategy strategy,
-            String symbol,
+            String instrument,
             AssetClass assetClass,
-            TradeDirection direction,
+            TradeSide side,
             String entryPrice,
             String exitPrice,
             String quantity,
             String fees,
-            String netPnl,
-            String rMultiple,
+            String swapFee,
+            String plannedRisk,
             String openedAt,
             String closedAt
     ) {
         Trade trade = new Trade(
-                user, account, strategy, symbol, assetClass, direction,
-                new BigDecimal(entryPrice), new BigDecimal(quantity), BigDecimal.ONE,
-                account.getCurrency(), BigDecimal.ONE,
-                null, null, new BigDecimal(fees), null,
+                user, account, strategy, nextTradeNumber(account.getId()), instrument, assetClass, side,
+                new BigDecimal(entryPrice), new BigDecimal(quantity),
+                null, null, new BigDecimal(fees), new BigDecimal(swapFee),
+                plannedRisk != null ? new BigDecimal(plannedRisk) : null,
                 Instant.parse(openedAt), null
         );
-        BigDecimal grossPnl = new BigDecimal(netPnl).add(new BigDecimal(fees));
-        trade.close(
-                new BigDecimal(exitPrice),
-                Instant.parse(closedAt),
-                grossPnl,
-                new BigDecimal(netPnl),
-                rMultiple != null ? new BigDecimal(rMultiple) : null
-        );
+        trade.close(new BigDecimal(exitPrice), Instant.parse(closedAt));
         return tradeRepository.saveAndFlush(trade);
     }
 
@@ -382,21 +387,25 @@ class DashboardRecentTradesIntegrationTest {
             User user,
             TradingAccount account,
             Strategy strategy,
-            String symbol,
+            String instrument,
             AssetClass assetClass,
-            TradeDirection direction,
+            TradeSide side,
             String entryPrice,
             String quantity,
             String fees,
+            String swapFee,
             String openedAt
     ) {
         return tradeRepository.saveAndFlush(new Trade(
-                user, account, strategy, symbol, assetClass, direction,
-                new BigDecimal(entryPrice), new BigDecimal(quantity), BigDecimal.ONE,
-                account.getCurrency(), BigDecimal.ONE,
-                null, null, new BigDecimal(fees), null,
+                user, account, strategy, nextTradeNumber(account.getId()), instrument, assetClass, side,
+                new BigDecimal(entryPrice), new BigDecimal(quantity),
+                null, null, new BigDecimal(fees), new BigDecimal(swapFee), null,
                 Instant.parse(openedAt), null
         ));
+    }
+
+    private long nextTradeNumber(UUID accountId) {
+        return tradeNumberSeq.computeIfAbsent(accountId, ignored -> new AtomicLong(0)).incrementAndGet();
     }
 
     private String createExpiredJwt(UUID userId, String email) {

@@ -73,6 +73,7 @@ public class DashboardSummaryService {
         BigDecimal netPnl = scaleMoney(agg.getNetPnl());
         BigDecimal grossPnl = scaleMoney(agg.getGrossPnl());
         BigDecimal totalFees = scaleMoney(agg.getTotalFees());
+        BigDecimal totalSwapFees = scaleMoney(agg.getTotalSwapFees());
         BigDecimal grossProfit = scaleMoney(agg.getGrossProfit());
         BigDecimal grossLoss = scaleMoney(agg.getGrossLoss());
         BigDecimal endingBalance = scaleMoney(startingBalance.add(netPnl));
@@ -134,6 +135,7 @@ public class DashboardSummaryService {
                 formatMoney(netPnl),
                 formatMoney(grossPnl),
                 formatMoney(totalFees),
+                formatMoney(totalSwapFees),
                 winRate,
                 riskRewardRatio,
                 profitFactorResult.value(),

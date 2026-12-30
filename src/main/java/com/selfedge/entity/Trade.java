@@ -13,19 +13,42 @@ import jakarta.persistence.ManyToOne;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
-import java.util.Locale;
 import java.util.UUID;
 
+/**
+ * Domain entity representing a single trading journal entry.
+ *
+ * <p>Known simplification limitations:
+ * <ul>
+ *   <li>No {@code contract_multiplier} is stored; realized gross P&amp;L is computed strictly from
+ *       raw price difference multiplied by the entered {@code quantity}. No universal lot-size or
+ *       contract-sizing convention is assumed for Forex, Options, Futures, CFDs, Commodities, or Indices.</li>
+ *   <li>Currency conversion is out of scope; {@link TradingAccount#getCurrency()} is treated as the
+ *       intended P&amp;L display currency without converting cross-currency instrument P&amp;L.</li>
+ * </ul>
+ */
 @Entity
-@Table(name = "trades")
+@Table(
+        name = "trades",
+        uniqueConstraints = @UniqueConstraint(
+                name = "uk_trades_account_trade_number",
+                columnNames = {"account_id", "trade_number"}
+        )
+)
 public class Trade {
 
-    private static final BigDecimal ZERO_AMOUNT = BigDecimal.ZERO.setScale(4);
-    private static final int MAX_SYMBOL_LENGTH = 32;
-    private static final int CURRENCY_LENGTH = 3;
+    private static final int PRICE_QUANTITY_SCALE = 8;
+    private static final int MONEY_SCALE = 4;
+    private static final int R_MULTIPLE_SCALE = 4;
+    private static final BigDecimal ZERO_AMOUNT = BigDecimal.ZERO.setScale(MONEY_SCALE);
+    private static final BigDecimal MAX_MONEY_ABS = new BigDecimal("999999999999999.9999");
+    private static final BigDecimal MAX_R_MULTIPLE_ABS = new BigDecimal("999999.9999");
+    private static final int MAX_INSTRUMENT_LENGTH = 32;
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -44,16 +67,19 @@ public class Trade {
     @JoinColumn(name = "strategy_id")
     private Strategy strategy;
 
-    @Column(name = "symbol", nullable = false, length = 32)
-    private String symbol;
+    @Column(name = "trade_number", nullable = false, updatable = false)
+    private Long tradeNumber;
+
+    @Column(name = "instrument", nullable = false, length = 32)
+    private String instrument;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "asset_class", nullable = false, length = 32)
     private AssetClass assetClass;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "direction", nullable = false, length = 16)
-    private TradeDirection direction;
+    @Column(name = "side", nullable = false, length = 16)
+    private TradeSide side;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 16)
@@ -68,15 +94,6 @@ public class Trade {
     @Column(name = "quantity", nullable = false, precision = 19, scale = 8)
     private BigDecimal quantity;
 
-    @Column(name = "contract_multiplier", nullable = false, precision = 19, scale = 8)
-    private BigDecimal contractMultiplier;
-
-    @Column(name = "quote_currency", nullable = false, length = 3)
-    private String quoteCurrency;
-
-    @Column(name = "pnl_conversion_rate", nullable = false, precision = 19, scale = 8)
-    private BigDecimal pnlConversionRate;
-
     @Column(name = "stop_loss", precision = 19, scale = 8)
     private BigDecimal stopLoss;
 
@@ -86,14 +103,21 @@ public class Trade {
     @Column(name = "fees", nullable = false, precision = 19, scale = 4)
     private BigDecimal fees = ZERO_AMOUNT;
 
+    /**
+     * Overnight financing / swap adjustment in account currency.
+     * Positive values represent a charge; negative values represent a credit.
+     */
+    @Column(name = "swap_fee", nullable = false, precision = 19, scale = 4)
+    private BigDecimal swapFee = ZERO_AMOUNT;
+
     @Column(name = "gross_pnl", precision = 19, scale = 4)
     private BigDecimal grossPnl;
 
     @Column(name = "net_pnl", precision = 19, scale = 4)
     private BigDecimal netPnl;
 
-    @Column(name = "initial_risk_amount", precision = 19, scale = 4)
-    private BigDecimal initialRiskAmount;
+    @Column(name = "planned_risk", precision = 19, scale = 4)
+    private BigDecimal plannedRisk;
 
     @Column(name = "r_multiple", precision = 10, scale = 4)
     private BigDecimal rMultiple;
@@ -120,18 +144,17 @@ public class Trade {
             User user,
             TradingAccount account,
             Strategy strategy,
-            String symbol,
+            Long tradeNumber,
+            String instrument,
             AssetClass assetClass,
-            TradeDirection direction,
+            TradeSide side,
             BigDecimal entryPrice,
             BigDecimal quantity,
-            BigDecimal contractMultiplier,
-            String quoteCurrency,
-            BigDecimal pnlConversionRate,
             BigDecimal stopLoss,
             BigDecimal takeProfit,
             BigDecimal fees,
-            BigDecimal initialRiskAmount,
+            BigDecimal swapFee,
+            BigDecimal plannedRisk,
             Instant openedAt,
             String notes
     ) {
@@ -145,33 +168,36 @@ public class Trade {
         if (strategy != null) {
             validateOwnership(user, strategy.getUser(), "Strategy");
         }
-        String trimmedSymbol = normalizeRequiredSymbol(symbol);
+        if (tradeNumber == null || tradeNumber <= 0) {
+            throw new IllegalArgumentException("tradeNumber must be greater than zero.");
+        }
+        String trimmedInstrument = normalizeRequiredInstrument(instrument);
         if (assetClass == null) {
             throw new IllegalArgumentException("assetClass must not be null.");
         }
-        if (direction == null) {
-            throw new IllegalArgumentException("direction must not be null.");
+        if (side == null) {
+            throw new IllegalArgumentException("side must not be null.");
         }
-        requirePositive(entryPrice, "entryPrice");
-        requirePositive(quantity, "quantity");
-        requirePositive(contractMultiplier, "contractMultiplier");
-        String normalizedQuoteCurrency = normalizeCurrency(quoteCurrency);
-        if (normalizedQuoteCurrency == null || normalizedQuoteCurrency.length() != CURRENCY_LENGTH) {
-            throw new IllegalArgumentException("quoteCurrency must be a 3-character code.");
+        BigDecimal normalizedEntryPrice = normalizeScale(entryPrice, PRICE_QUANTITY_SCALE);
+        requirePositive(normalizedEntryPrice, "entryPrice");
+        BigDecimal normalizedQuantity = normalizeScale(quantity, PRICE_QUANTITY_SCALE);
+        requirePositive(normalizedQuantity, "quantity");
+        BigDecimal normalizedStopLoss = normalizeScale(stopLoss, PRICE_QUANTITY_SCALE);
+        if (normalizedStopLoss != null) {
+            requirePositive(normalizedStopLoss, "stopLoss");
         }
-        requirePositive(pnlConversionRate, "pnlConversionRate");
-        if (stopLoss != null) {
-            requirePositive(stopLoss, "stopLoss");
+        BigDecimal normalizedTakeProfit = normalizeScale(takeProfit, PRICE_QUANTITY_SCALE);
+        if (normalizedTakeProfit != null) {
+            requirePositive(normalizedTakeProfit, "takeProfit");
         }
-        if (takeProfit != null) {
-            requirePositive(takeProfit, "takeProfit");
-        }
-        BigDecimal resolvedFees = fees != null ? fees : ZERO_AMOUNT;
+        BigDecimal resolvedFees = fees != null ? normalizeScale(fees, MONEY_SCALE) : ZERO_AMOUNT;
         if (resolvedFees.signum() < 0) {
             throw new IllegalArgumentException("fees must not be negative.");
         }
-        if (initialRiskAmount != null && initialRiskAmount.signum() < 0) {
-            throw new IllegalArgumentException("initialRiskAmount must not be negative.");
+        BigDecimal resolvedSwapFee = swapFee != null ? normalizeScale(swapFee, MONEY_SCALE) : ZERO_AMOUNT;
+        BigDecimal normalizedPlannedRisk = normalizeScale(plannedRisk, MONEY_SCALE);
+        if (normalizedPlannedRisk != null && normalizedPlannedRisk.signum() < 0) {
+            throw new IllegalArgumentException("plannedRisk must not be negative.");
         }
         if (openedAt == null) {
             throw new IllegalArgumentException("openedAt must not be null.");
@@ -180,41 +206,49 @@ public class Trade {
         this.user = user;
         this.account = account;
         this.strategy = strategy;
-        this.symbol = trimmedSymbol;
+        this.tradeNumber = tradeNumber;
+        this.instrument = trimmedInstrument;
         this.assetClass = assetClass;
-        this.direction = direction;
+        this.side = side;
         this.status = TradeStatus.OPEN;
-        this.entryPrice = entryPrice;
-        this.quantity = quantity;
-        this.contractMultiplier = contractMultiplier;
-        this.quoteCurrency = normalizedQuoteCurrency;
-        this.pnlConversionRate = pnlConversionRate;
-        this.stopLoss = stopLoss;
-        this.takeProfit = takeProfit;
+        this.entryPrice = normalizedEntryPrice;
+        this.quantity = normalizedQuantity;
+        this.stopLoss = normalizedStopLoss;
+        this.takeProfit = normalizedTakeProfit;
         this.fees = resolvedFees;
-        this.initialRiskAmount = initialRiskAmount;
+        this.swapFee = resolvedSwapFee;
+        this.plannedRisk = normalizedPlannedRisk;
+        this.rMultiple = null;
         this.openedAt = openedAt;
         this.notes = notes;
     }
 
-    public static String normalizeCurrency(String rawCurrency) {
-        return rawCurrency == null ? null : rawCurrency.trim().toUpperCase(Locale.ROOT);
-    }
-
-    private static String normalizeRequiredSymbol(String symbol) {
-        if (symbol == null || symbol.isBlank()) {
-            throw new IllegalArgumentException("symbol must not be blank.");
+    private static String normalizeRequiredInstrument(String instrument) {
+        if (instrument == null || instrument.isBlank()) {
+            throw new IllegalArgumentException("instrument must not be blank.");
         }
-        String trimmed = symbol.trim();
-        if (trimmed.length() > MAX_SYMBOL_LENGTH) {
-            throw new IllegalArgumentException("symbol must not exceed " + MAX_SYMBOL_LENGTH + " characters.");
+        String trimmed = instrument.trim();
+        if (trimmed.length() > MAX_INSTRUMENT_LENGTH) {
+            throw new IllegalArgumentException("instrument must not exceed " + MAX_INSTRUMENT_LENGTH + " characters.");
         }
         return trimmed;
+    }
+
+    private static BigDecimal normalizeScale(BigDecimal value, int scale) {
+        return value != null ? value.setScale(scale, RoundingMode.HALF_UP) : null;
     }
 
     private static void requirePositive(BigDecimal value, String fieldName) {
         if (value == null || value.signum() <= 0) {
             throw new IllegalArgumentException(fieldName + " must be greater than zero.");
+        }
+    }
+
+    private static void requireWithinRange(BigDecimal value, BigDecimal maxAbs, String fieldName, String columnType) {
+        if (value.abs().compareTo(maxAbs) > 0) {
+            throw new IllegalArgumentException(
+                    "Calculated " + fieldName + " exceeds supported " + columnType + " precision."
+            );
         }
     }
 
@@ -236,9 +270,18 @@ public class Trade {
     @PrePersist
     void onCreate() {
         Instant now = Instant.now();
-        this.quoteCurrency = normalizeCurrency(this.quoteCurrency);
         if (this.fees == null) {
             this.fees = ZERO_AMOUNT;
+        }
+        if (this.swapFee == null) {
+            this.swapFee = ZERO_AMOUNT;
+        }
+        if (this.status == TradeStatus.OPEN) {
+            this.exitPrice = null;
+            this.closedAt = null;
+            this.grossPnl = null;
+            this.netPnl = null;
+            this.rMultiple = null;
         }
         this.createdAt = now;
         this.updatedAt = now;
@@ -246,40 +289,83 @@ public class Trade {
 
     @PreUpdate
     void onUpdate() {
-        this.quoteCurrency = normalizeCurrency(this.quoteCurrency);
+        if (this.status == TradeStatus.OPEN
+                && (this.exitPrice != null
+                || this.closedAt != null
+                || this.grossPnl != null
+                || this.netPnl != null
+                || this.rMultiple != null)) {
+            throw new IllegalStateException("OPEN trades must not have realized closing fields set.");
+        }
         this.updatedAt = Instant.now();
     }
 
-    public void close(
-            BigDecimal exitPrice,
-            Instant closedAt,
-            BigDecimal grossPnl,
-            BigDecimal netPnl,
-            BigDecimal rMultiple
-    ) {
+    /**
+     * Closes this trade and calculates realized {@code grossPnl}, {@code netPnl}, and
+     * {@code rMultiple} using {@link BigDecimal} arithmetic with {@link RoundingMode#HALF_UP}.
+     *
+     * <p>Formulas:
+     * <ul>
+     *   <li>{@code BUY}: {@code (exitPrice - entryPrice) * quantity}</li>
+     *   <li>{@code SELL}: {@code (entryPrice - exitPrice) * quantity}</li>
+     *   <li>{@code netPnl = grossPnl - fees - swapFee} (positive {@code swapFee} is a charge;
+     *       negative {@code swapFee} is a credit)</li>
+     *   <li>{@code rMultiple = netPnl / plannedRisk} when {@code plannedRisk > 0}, otherwise {@code null}</li>
+     * </ul>
+     *
+     * <p>Known limitation: without {@code contract_multiplier} or FX conversion rates, calculations
+     * operate on raw price difference times entered {@code quantity} in the account's display currency.
+     */
+    public void close(BigDecimal exitPrice, Instant closedAt) {
         if (this.status == TradeStatus.CLOSED) {
             throw new IllegalStateException("Trade is already closed.");
         }
-        requirePositive(exitPrice, "exitPrice");
+        BigDecimal normalizedExitPrice = normalizeScale(exitPrice, PRICE_QUANTITY_SCALE);
+        requirePositive(normalizedExitPrice, "exitPrice");
         if (closedAt == null) {
             throw new IllegalArgumentException("closedAt must not be null.");
         }
         if (closedAt.isBefore(this.openedAt)) {
             throw new IllegalArgumentException("closedAt must not be earlier than openedAt.");
         }
-        if (grossPnl == null) {
-            throw new IllegalArgumentException("grossPnl must not be null.");
-        }
-        if (netPnl == null) {
-            throw new IllegalArgumentException("netPnl must not be null.");
+
+        BigDecimal effectiveEntryPrice = normalizeScale(this.entryPrice, PRICE_QUANTITY_SCALE);
+        BigDecimal effectiveQuantity = normalizeScale(this.quantity, PRICE_QUANTITY_SCALE);
+        BigDecimal priceDiff = this.side == TradeSide.BUY
+                ? normalizedExitPrice.subtract(effectiveEntryPrice)
+                : effectiveEntryPrice.subtract(normalizedExitPrice);
+
+        BigDecimal calculatedGrossPnl = priceDiff
+                .multiply(effectiveQuantity)
+                .setScale(MONEY_SCALE, RoundingMode.HALF_UP);
+        requireWithinRange(calculatedGrossPnl, MAX_MONEY_ABS, "grossPnl", "NUMERIC(19,4)");
+
+        BigDecimal effectiveFees = this.fees != null ? normalizeScale(this.fees, MONEY_SCALE) : ZERO_AMOUNT;
+        BigDecimal effectiveSwapFee = this.swapFee != null ? normalizeScale(this.swapFee, MONEY_SCALE) : ZERO_AMOUNT;
+        BigDecimal effectivePlannedRisk = normalizeScale(this.plannedRisk, MONEY_SCALE);
+
+        BigDecimal calculatedNetPnl = calculatedGrossPnl
+                .subtract(effectiveFees)
+                .subtract(effectiveSwapFee)
+                .setScale(MONEY_SCALE, RoundingMode.HALF_UP);
+        requireWithinRange(calculatedNetPnl, MAX_MONEY_ABS, "netPnl", "NUMERIC(19,4)");
+
+        BigDecimal calculatedRMultiple = null;
+        if (effectivePlannedRisk != null && effectivePlannedRisk.signum() > 0) {
+            calculatedRMultiple = calculatedNetPnl.divide(
+                    effectivePlannedRisk,
+                    R_MULTIPLE_SCALE,
+                    RoundingMode.HALF_UP
+            );
+            requireWithinRange(calculatedRMultiple, MAX_R_MULTIPLE_ABS, "rMultiple", "NUMERIC(10,4)");
         }
 
         this.status = TradeStatus.CLOSED;
-        this.exitPrice = exitPrice;
+        this.exitPrice = normalizedExitPrice;
         this.closedAt = closedAt;
-        this.grossPnl = grossPnl;
-        this.netPnl = netPnl;
-        this.rMultiple = rMultiple;
+        this.grossPnl = calculatedGrossPnl;
+        this.netPnl = calculatedNetPnl;
+        this.rMultiple = calculatedRMultiple;
     }
 
     public void assignStrategy(Strategy strategy) {
@@ -305,16 +391,20 @@ public class Trade {
         return strategy;
     }
 
-    public String getSymbol() {
-        return symbol;
+    public Long getTradeNumber() {
+        return tradeNumber;
+    }
+
+    public String getInstrument() {
+        return instrument;
     }
 
     public AssetClass getAssetClass() {
         return assetClass;
     }
 
-    public TradeDirection getDirection() {
-        return direction;
+    public TradeSide getSide() {
+        return side;
     }
 
     public TradeStatus getStatus() {
@@ -333,18 +423,6 @@ public class Trade {
         return quantity;
     }
 
-    public BigDecimal getContractMultiplier() {
-        return contractMultiplier;
-    }
-
-    public String getQuoteCurrency() {
-        return quoteCurrency;
-    }
-
-    public BigDecimal getPnlConversionRate() {
-        return pnlConversionRate;
-    }
-
     public BigDecimal getStopLoss() {
         return stopLoss;
     }
@@ -357,6 +435,10 @@ public class Trade {
         return fees;
     }
 
+    public BigDecimal getSwapFee() {
+        return swapFee;
+    }
+
     public BigDecimal getGrossPnl() {
         return grossPnl;
     }
@@ -365,8 +447,8 @@ public class Trade {
         return netPnl;
     }
 
-    public BigDecimal getInitialRiskAmount() {
-        return initialRiskAmount;
+    public BigDecimal getPlannedRisk() {
+        return plannedRisk;
     }
 
     public BigDecimal getRMultiple() {

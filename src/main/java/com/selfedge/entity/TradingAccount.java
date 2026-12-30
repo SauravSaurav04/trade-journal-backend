@@ -60,6 +60,9 @@ public class TradingAccount {
     @Column(name = "initial_balance", nullable = false, precision = 19, scale = 4)
     private BigDecimal initialBalance = ZERO_BALANCE;
 
+    @Column(name = "next_trade_number", nullable = false)
+    private long nextTradeNumber = 1L;
+
     @Column(name = "archived", nullable = false)
     private boolean archived = false;
 
@@ -103,6 +106,7 @@ public class TradingAccount {
         this.accountType = accountType;
         this.currency = normalizedCurrency;
         this.initialBalance = resolvedBalance;
+        this.nextTradeNumber = 1L;
         this.archived = false;
     }
 
@@ -139,6 +143,9 @@ public class TradingAccount {
         if (this.initialBalance == null) {
             this.initialBalance = ZERO_BALANCE;
         }
+        if (this.nextTradeNumber < 1L) {
+            throw new IllegalStateException("nextTradeNumber must be at least 1.");
+        }
         this.createdAt = now;
         this.updatedAt = now;
     }
@@ -146,7 +153,20 @@ public class TradingAccount {
     @PreUpdate
     void onUpdate() {
         this.currency = normalizeCurrency(this.currency);
+        if (this.nextTradeNumber < 1L) {
+            throw new IllegalStateException("nextTradeNumber must be at least 1.");
+        }
         this.updatedAt = Instant.now();
+    }
+
+    /**
+     * Returns the current {@code nextTradeNumber} and advances the account counter by 1.
+     * Callers must hold a pessimistic write lock on this account row within an active transaction.
+     */
+    public long allocateNextTradeNumber() {
+        long allocated = this.nextTradeNumber;
+        this.nextTradeNumber = Math.incrementExact(this.nextTradeNumber);
+        return allocated;
     }
 
     public void archive() {
@@ -183,6 +203,10 @@ public class TradingAccount {
 
     public BigDecimal getInitialBalance() {
         return initialBalance;
+    }
+
+    public long getNextTradeNumber() {
+        return nextTradeNumber;
     }
 
     public boolean isArchived() {

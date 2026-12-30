@@ -397,6 +397,7 @@ paths:
                 netPnl: "1245.5000"
                 grossPnl: "1310.0000"
                 totalFees: "64.5000"
+                totalSwapFees: "0.0000"
                 winRate: "58.33"
                 riskRewardRatio: "1.30"
                 profitFactor: "2.27"
@@ -530,11 +531,11 @@ paths:
                   to: null
                 trades:
                   - id: 22222222-2222-2222-2222-222222222222
-                    symbol: EURUSD
+                    instrument: EURUSD
                     netPnl: "-15.0000"
                     closedAt: "2026-12-01T10:30:00Z"
                   - id: 33333333-3333-3333-3333-333333333333
-                    symbol: AAPL
+                    instrument: AAPL
                     netPnl: "120.5000"
                     closedAt: "2026-12-02T15:00:00Z"
         "400":
@@ -556,8 +557,8 @@ paths:
       summary: Get Dashboard Trade Outcomes
       description: >-
         Returns win, loss, and break-even counts, percentages (over total closed trades
-        including break-even), net-of-fees average win/loss, and net-basis gross profit/loss
-        magnitudes for CLOSED trades within the resolved half-open [from, to) period.
+        including break-even), net-of-fees-and-swap-fees average win/loss, and net-basis gross
+        profit/loss magnitudes for CLOSED trades within the resolved half-open [from, to) period.
       security:
         - bearerAuth: []
       parameters:
@@ -629,9 +630,10 @@ paths:
                 currency: USD
                 trades:
                   - id: 22222222-2222-2222-2222-222222222222
-                    symbol: AAPL
+                    tradeNumber: 2
+                    instrument: AAPL
                     assetClass: STOCK
-                    direction: LONG
+                    side: BUY
                     status: CLOSED
                     strategyId: 33333333-3333-3333-3333-333333333333
                     strategyName: Opening Range Breakout
@@ -639,14 +641,16 @@ paths:
                     exitPrice: "195.00000000"
                     quantity: "50.00000000"
                     fees: "2.5000"
+                    swapFee: "0.0000"
                     netPnl: "222.5000"
                     rMultiple: "2.2250"
                     openedAt: "2026-12-27T14:35:00Z"
                     closedAt: "2026-12-27T16:10:00Z"
                   - id: 44444444-4444-4444-4444-444444444444
-                    symbol: EUR/USD
+                    tradeNumber: 3
+                    instrument: EUR/USD
                     assetClass: FOREX
-                    direction: SHORT
+                    side: SELL
                     status: OPEN
                     strategyId: null
                     strategyName: null
@@ -654,6 +658,7 @@ paths:
                     exitPrice: null
                     quantity: "100000.00000000"
                     fees: "7.5000"
+                    swapFee: "-1.2500"
                     netPnl: null
                     rMultiple: null
                     openedAt: "2026-12-28T09:00:00Z"
@@ -1001,14 +1006,16 @@ components:
         - FOREX
         - CRYPTO
         - FUTURES
+        - COMMODITY
+        - INDEX
         - OTHER
 
-    TradeDirection:
+    TradeSide:
       type: string
-      description: Trade direction matching trades.direction.
+      description: Trade entry side matching trades.side.
       enum:
-        - LONG
-        - SHORT
+        - BUY
+        - SELL
 
     TradeStatus:
       type: string
@@ -1189,6 +1196,7 @@ components:
         - netPnl
         - grossPnl
         - totalFees
+        - totalSwapFees
         - winRate
         - riskRewardRatio
         - profitFactor
@@ -1211,8 +1219,13 @@ components:
           $ref: "#/components/schemas/DecimalScale4"
         grossPnl:
           $ref: "#/components/schemas/DecimalScale4"
+          description: Pre-fees and pre-swap-fees sum of trades.gross_pnl across closed trades in the period.
         totalFees:
           $ref: "#/components/schemas/DecimalScale4"
+          description: Sum of fees across closed trades in the period (SUM(trades.fees)).
+        totalSwapFees:
+          $ref: "#/components/schemas/DecimalScale4"
+          description: Sum of swap fees across closed trades in the period (SUM(trades.swap_fee)). Positive represents a net charge; negative represents a net credit.
         winRate:
           type:
             - string
@@ -1314,14 +1327,14 @@ components:
       description: Individual closed trade realized net P&L point for the trade-level P&L curve.
       required:
         - id
-        - symbol
+        - instrument
         - netPnl
         - closedAt
       properties:
         id:
           type: string
           format: uuid
-        symbol:
+        instrument:
           type: string
           example: EURUSD
         netPnl:
@@ -1429,14 +1442,14 @@ components:
             - string
             - "null"
           pattern: ^-?\d+\.\d{4}$
-          description: Net-of-fees average win (grossProfit / wins), or null when wins == 0.
+          description: Net of fees and swap fees average win (grossProfit / wins), or null when wins == 0.
           example: "317.8571"
         averageLoss:
           type:
             - string
             - "null"
           pattern: ^-?\d+\.\d{4}$
-          description: Net-of-fees average loss magnitude (grossLoss / losses), or null when losses == 0.
+          description: Net of fees and swap fees average loss magnitude (grossLoss / losses), or null when losses == 0.
           example: "244.8750"
         grossProfit:
           $ref: "#/components/schemas/DecimalScale4"
@@ -1450,9 +1463,10 @@ components:
       description: Summary row for one of the latest 5 trades on the selected account.
       required:
         - id
-        - symbol
+        - tradeNumber
+        - instrument
         - assetClass
-        - direction
+        - side
         - status
         - strategyId
         - strategyName
@@ -1460,6 +1474,7 @@ components:
         - exitPrice
         - quantity
         - fees
+        - swapFee
         - netPnl
         - rMultiple
         - openedAt
@@ -1468,13 +1483,19 @@ components:
         id:
           type: string
           format: uuid
-        symbol:
+        tradeNumber:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Permanent account-wise sequential trade number.
+          example: 2
+        instrument:
           type: string
           example: AAPL
         assetClass:
           $ref: "#/components/schemas/AssetClass"
-        direction:
-          $ref: "#/components/schemas/TradeDirection"
+        side:
+          $ref: "#/components/schemas/TradeSide"
         status:
           $ref: "#/components/schemas/TradeStatus"
         strategyId:
@@ -1499,6 +1520,9 @@ components:
           $ref: "#/components/schemas/DecimalScale8"
         fees:
           $ref: "#/components/schemas/DecimalScale4"
+        swapFee:
+          $ref: "#/components/schemas/DecimalScale4"
+          description: Swap adjustment in account currency. Positive values represent a charge; negative values represent a credit.
         netPnl:
           type:
             - string

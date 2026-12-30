@@ -15,6 +15,7 @@
 | `GET` | `/api/v1/trading-accounts` | List all trading accounts (active first, then archived) for account selection | Bearer JWT |
 | `GET` | `/api/v1/dashboard/summary` | KPI cards and performance summary for one account and date range | Bearer JWT |
 | `GET` | `/api/v1/dashboard/pnl-curve` | Timezone-aware daily cumulative P&L and equity curve | Bearer JWT |
+| `GET` | `/api/v1/dashboard/trade-pnl-curve` | Individual closed trades and their realized net P&L | Bearer JWT |
 | `GET` | `/api/v1/dashboard/trade-outcomes` | Win / loss / break-even counts, percentages, and averages | Bearer JWT |
 | `GET` | `/api/v1/dashboard/recent-trades` | Latest 5 trades (`OPEN` and `CLOSED`) for the selected account | Bearer JWT |
 
@@ -57,7 +58,7 @@
 
 | Field Category | JSON Type | Scale | Rounding |
 |----------------|-----------|-------|----------|
-| Balances, Net/Gross P&L, Fees, Expectancy, Drawdown Amount, Gross Profit/Loss, Average Win/Loss | `string` | `4` (matches `NUMERIC(19,4)`) | `HALF_UP` (for derived averages/expectancy) |
+| Balances, Net/Gross P&L, Fees, Swap Fees, Expectancy, Drawdown Amount, Gross Profit/Loss, Average Win/Loss | `string` | `4` (matches `NUMERIC(19,4)`) | `HALF_UP` (for derived averages/expectancy) |
 | Prices (`entryPrice`, `exitPrice`), `quantity` | `string` | `8` (matches `NUMERIC(19,8)`) | Exact stored value |
 | `rMultiple` | `string` | `4` (matches `NUMERIC(10,4)`) | Exact stored value |
 | Percentages & Ratios (`winRate`, `winPercent`, `lossPercent`, `breakEvenPercent`, `returnPercent`, `maxDrawdownPercent`, `riskRewardRatio`, `profitFactor`) | `string` | `2` | `HALF_UP` |
@@ -70,6 +71,7 @@
 Applies to:
 - `GET /api/v1/dashboard/summary`
 - `GET /api/v1/dashboard/pnl-curve`
+- `GET /api/v1/dashboard/trade-pnl-curve`
 - `GET /api/v1/dashboard/trade-outcomes`
 
 *(Does **not** apply to `GET /api/v1/dashboard/recent-trades`, which always returns the latest 5 trades for the account regardless of date range.)*
@@ -137,18 +139,21 @@ For `ALL_TIME`, `from` and `to` are `null`.
 
 ### Data Scope & Currency Integrity
 
-Per `V2__create_trading_tables.sql`:
-- `gross_pnl`, `net_pnl`, `fees`, and `initial_risk_amount` are **already stored in `trading_accounts.currency`** (converted via `pnl_conversion_rate` at write/close time, where same-currency trades use `1`).
-- `net_pnl = gross_pnl - fees`.
-- Dashboard calculations **must never** subtract `fees` from `net_pnl` again and **must never** multiply `gross_pnl` or `net_pnl` by `pnl_conversion_rate` again.
+Per revised `V2__create_trading_tables.sql`:
+- `gross_pnl`, `net_pnl`, `fees`, `swap_fee`, and `planned_risk` are stored directly in `trading_accounts.currency` (no `contract_multiplier`, `quote_currency`, or `pnl_conversion_rate` columns exist).
+- Known simplifications:
+  - Raw P&L uses `(exitPrice - entryPrice) * quantity` for `BUY` and `(entryPrice - exitPrice) * quantity` for `SELL` with no contract multiplier or lot-size convention.
+  - Currency conversion is out of scope; cross-currency instrument P&L is not converted into `trading_accounts.currency`.
+- `net_pnl = gross_pnl - fees - swap_fee` (positive `swap_fee` is a charge; negative `swap_fee` is a credit).
+- Dashboard calculations **must never** subtract `fees` or `swap_fee` from `net_pnl` again.
 - Realized performance metrics (`summary`, `pnl-curve`, `trade-outcomes`) use **`status = 'CLOSED'`** trades only, filtered by `closed_at` in `[from, to)`.
-- **`OPEN` trades** have `NULL` exit/closing/P&L values and are **excluded** from realized KPIs, outcomes, and P&L curve. They are reflected in:
+- **`OPEN` trades** have `NULL` exit/closing/P&L/`r_multiple` values and are **excluded** from realized KPIs, outcomes, and P&L curve. They are reflected in:
   - `summary.openTradesCount`: current total count of `OPEN` trades on the selected account (independent of date range).
   - `recent-trades`: includes both `OPEN` and `CLOSED` trades.
 
 ### Trade Outcome Classification
 
-Evaluated on **`net_pnl`** (after fees, in account currency):
+Evaluated on **`net_pnl`** (after trading fees and swap fees, in account currency):
 - **Win:** `net_pnl > 0` → count $W$, sum $S_W = \sum_{t:\,\text{net\_pnl} > 0} \text{net\_pnl}$
 - **Loss:** `net_pnl < 0` → count $L$, positive magnitude sum $S_L = \left|\sum_{t:\,\text{net\_pnl} < 0} \text{net\_pnl}\right|$
 - **Break-even:** `net_pnl = 0` → count $BE$
@@ -159,22 +164,23 @@ Evaluated on **`net_pnl`** (after fees, in account currency):
 | Metric | Formula | Zero / Undefined Edge Cases |
 |--------|---------|-----------------------------|
 | **Net P&L** | $\sum_{t \in \text{closed}} t.\text{net\_pnl}$ | `"0.0000"` when $N = 0$. |
-| **Gross P&L** | $\sum_{t \in \text{closed}} t.\text{gross\_pnl}$ | `"0.0000"` when $N = 0$. Pre-fees total. |
+| **Gross P&L** | $\sum_{t \in \text{closed}} t.\text{gross\_pnl}$ | `"0.0000"` when $N = 0$. Pre-fees and pre-swap-fees total. |
 | **Total Fees** | $\sum_{t \in \text{closed}} t.\text{fees}$ | `"0.0000"` when $N = 0$. |
+| **Total Swap Fees** | $\sum_{t \in \text{closed}} t.\text{swap\_fee}$ | `"0.0000"` when $N = 0$. Positive = net charge; negative = net credit. |
 | **Starting Balance** | $B_0 + \sum_{\text{closed},\, t.\text{closed\_at} < \text{from}} t.\text{net\_pnl}$ | Equals `trading_accounts.initial_balance` ($B_0$) when `dateRange=ALL_TIME` or no trades closed prior to `from`. *(V2 has no deposits/withdrawals ledger; balance reflects `initial_balance + realized closed net_pnl` only.)* |
 | **Ending Balance** | $\text{startingBalance} + \text{netPnl}$ | Equals `startingBalance` when $N = 0$. |
 | **Return (%)** | $\frac{\text{netPnl}}{\text{startingBalance}} \times 100$ | `null` if `startingBalance <= 0`. `"0.00"` if `startingBalance > 0` and $N = 0$. |
 | **Win Rate (%)** | $\frac{W}{W + L + BE} \times 100$ | `null` when $N = 0$. Identical to `trade-outcomes.winPercent`. |
 | **Loss (%)** | $\frac{L}{W + L + BE} \times 100$ | `null` when $N = 0$. |
 | **Break-Even (%)** | $\frac{BE}{W + L + BE} \times 100$ | `null` when $N = 0$. |
-| **Average Win** | $\frac{S_W}{W}$ | `null` when $W = 0$. Net-of-fees basis. |
-| **Average Loss** | $\frac{S_L}{L}$ (positive magnitude) | `null` when $L = 0$. Net-of-fees basis. |
+| **Average Win** | $\frac{S_W}{W}$ | `null` when $W = 0$. Net of fees and swap fees. |
+| **Average Loss** | $\frac{S_L}{L}$ (positive magnitude) | `null` when $L = 0$. Net of fees and swap fees. |
 | **Risk-to-Reward Ratio** | $\frac{\text{averageWin}}{\text{averageLoss}}$ (realized) | `null` when $W = 0$ or $L = 0$. |
 | **Profit Factor** | $\frac{S_W}{S_L}$ | If $S_L = 0 \land S_W > 0$: `profitFactor = null`, `profitFactorInfinite = true`. If $S_L = 0 \land S_W = 0$: `profitFactor = null`, `profitFactorInfinite = false`. Otherwise `profitFactor = (S_W / S_L)` (scale 2, `HALF_UP`), `profitFactorInfinite = false`. |
 | **Expectancy** | $\frac{\text{netPnl}}{N} = \left(\frac{W}{N}\cdot\text{averageWin}\right) - \left(\frac{L}{N}\cdot\text{averageLoss}\right)$ | `null` when $N = 0$. In account currency per closed trade. |
 | **Maximum Drawdown** | See trade-level algorithm below. | Amount `"0.0000"` when $N = 0$ or equity never drops below its prior peak. Percent `"0.00"` when `startingBalance > 0` and no drawdown; `null` if no positive peak ever occurs (`Peak_i <= 0`). |
 
-> **Terminology note on `trade-outcomes.grossProfit` / `grossLoss`:** Following standard trading-analytics terminology, `grossProfit` is $S_W$ (sum of positive `net_pnl` trades) and `grossLoss` is $S_L$ (positive magnitude of negative `net_pnl` trades). They are **net-of-fees per trade** so that `grossProfit - grossLoss == netPnl` and `grossProfit / grossLoss == profitFactor`. By contrast, `summary.grossPnl` is the pre-fees sum of `trades.gross_pnl` across all closed trades.
+> **Terminology note on `trade-outcomes.grossProfit` / `grossLoss`:** Following standard trading-analytics terminology, `grossProfit` is $S_W$ (sum of positive `net_pnl` trades) and `grossLoss` is $S_L$ (positive magnitude of negative `net_pnl` trades). They are **net of fees and swap fees per trade** so that `grossProfit - grossLoss == netPnl` and `grossProfit / grossLoss == profitFactor`. By contrast, `summary.grossPnl` is the pre-fees and pre-swap-fees sum of `trades.gross_pnl` across all closed trades.
 
 ### Maximum Drawdown Algorithm (Trade-Level Realized Equity Sequence)
 
@@ -258,6 +264,7 @@ Returns all accounts belonging to the authenticated user, ordered by `archived A
   "netPnl": "1245.5000",
   "grossPnl": "1310.0000",
   "totalFees": "64.5000",
+  "totalSwapFees": "0.0000",
   "winRate": "58.33",
   "riskRewardRatio": "1.30",
   "profitFactor": "2.27",
@@ -373,9 +380,10 @@ Returns all accounts belonging to the authenticated user, ordered by `archived A
   "trades": [
     {
       "id": "22222222-2222-2222-2222-222222222222",
-      "symbol": "AAPL",
+      "tradeNumber": 2,
+      "instrument": "AAPL",
       "assetClass": "STOCK",
-      "direction": "LONG",
+      "side": "BUY",
       "status": "CLOSED",
       "strategyId": "33333333-3333-3333-3333-333333333333",
       "strategyName": "Opening Range Breakout",
@@ -383,6 +391,7 @@ Returns all accounts belonging to the authenticated user, ordered by `archived A
       "exitPrice": "195.00000000",
       "quantity": "50.00000000",
       "fees": "2.5000",
+      "swapFee": "0.0000",
       "netPnl": "222.5000",
       "rMultiple": "2.2250",
       "openedAt": "2026-12-27T14:35:00Z",
@@ -390,9 +399,10 @@ Returns all accounts belonging to the authenticated user, ordered by `archived A
     },
     {
       "id": "44444444-4444-4444-4444-444444444444",
-      "symbol": "EUR/USD",
+      "tradeNumber": 3,
+      "instrument": "EUR/USD",
       "assetClass": "FOREX",
-      "direction": "SHORT",
+      "side": "SELL",
       "status": "OPEN",
       "strategyId": null,
       "strategyName": null,
@@ -400,10 +410,52 @@ Returns all accounts belonging to the authenticated user, ordered by `archived A
       "exitPrice": null,
       "quantity": "100000.00000000",
       "fees": "7.5000",
+      "swapFee": "-1.2500",
       "netPnl": null,
       "rMultiple": null,
       "openedAt": "2026-12-28T09:00:00Z",
       "closedAt": null
+    }
+  ]
+}
+```
+
+### 7.6 `GET /api/v1/dashboard/trade-pnl-curve`
+
+Returns individual `CLOSED` trades and their realized `net_pnl` (no daily or cumulative aggregation) for a single trading account within the resolved half-open `[from, to)` period in the requested IANA timezone.
+
+**Query:** `?accountId={uuid}&dateRange=ALL_TIME&timezone=UTC`
+
+*(Supports the same query parameters as `summary`, `pnl-curve`, and `trade-outcomes`: `accountId` (required UUID), `dateRange` (optional, default `TODAY`), `timezone` (optional, default `UTC`), `fromDate`/`toDate` (required when `dateRange=CUSTOM`, forbidden otherwise).)*
+
+**Filtering & Ordering:**
+- Scoped strictly to `user_id = :authenticatedUserId` and `account_id = :accountId` (archived accounts remain readable).
+- Includes `status = 'CLOSED'` trades with non-null `net_pnl` and `closed_at` within `[from, to)` (unbounded when `dateRange=ALL_TIME`).
+- Ordered deterministically ascending by `closedAt ASC, id ASC`.
+
+**Response `200 OK`:**
+```json
+{
+  "accountId": "11111111-1111-1111-1111-111111111111",
+  "currency": "USD",
+  "period": {
+    "dateRange": "ALL_TIME",
+    "timezone": "UTC",
+    "from": null,
+    "to": null
+  },
+  "trades": [
+    {
+      "id": "22222222-2222-2222-2222-222222222222",
+      "instrument": "EURUSD",
+      "netPnl": "-15.0000",
+      "closedAt": "2026-12-01T10:30:00Z"
+    },
+    {
+      "id": "33333333-3333-3333-3333-333333333333",
+      "instrument": "AAPL",
+      "netPnl": "120.5000",
+      "closedAt": "2026-12-02T15:00:00Z"
     }
   ]
 }

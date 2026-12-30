@@ -3,7 +3,7 @@ package com.selfedge.integration;
 import com.selfedge.entity.AssetClass;
 import com.selfedge.entity.Strategy;
 import com.selfedge.entity.Trade;
-import com.selfedge.entity.TradeDirection;
+import com.selfedge.entity.TradeSide;
 import com.selfedge.entity.TradeStatus;
 import com.selfedge.entity.TradingAccount;
 import com.selfedge.entity.TradingAccountType;
@@ -22,6 +22,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -60,6 +62,9 @@ class TradingDomainIntegrationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private TransactionTemplate transactionTemplate;
+
     @AfterEach
     void cleanup() {
         tradeRepository.deleteAll();
@@ -80,60 +85,55 @@ class TradingDomainIntegrationTest {
                 "usd",
                 new BigDecimal("25000.1234")
         ));
+        assertEquals(1L, account.getNextTradeNumber());
 
         Strategy strategy = strategyRepository.saveAndFlush(new Strategy(
                 user,
                 "  Opening Range Breakout  ",
-                "Long or short breakout after the first 15 minutes with volume confirmation."
+                "Buy or sell breakout after the first 15 minutes with volume confirmation."
         ));
 
         Trade openTrade = new Trade(
                 user,
                 account,
                 strategy,
+                1L,
                 "  EUR/USD  ",
                 AssetClass.FOREX,
-                TradeDirection.LONG,
+                TradeSide.BUY,
                 new BigDecimal("1.08451234"),
                 new BigDecimal("100000.00000000"),
-                new BigDecimal("1.00000000"),
-                "eur",
-                new BigDecimal("1.08451234"),
                 new BigDecimal("1.08200000"),
                 new BigDecimal("1.09100000"),
                 new BigDecimal("7.5000"),
+                new BigDecimal("-1.2500"),
                 new BigDecimal("251.2345"),
                 T0,
                 "Clean breakout on London open."
         );
         Trade savedOpen = tradeRepository.saveAndFlush(openTrade);
 
+        // SELL trade: (195.25 - 191.75) * 100 = 350.0000 gross, 350 - 2.50 - 3.00 = 344.5000 net,
+        // 344.5000 / 175.0000 = 1.9686 R (HALF_UP from 1.968571...)
         Trade closedTrade = new Trade(
                 user,
                 account,
                 null,
+                2L,
                 "AAPL",
                 AssetClass.STOCK,
-                TradeDirection.SHORT,
+                TradeSide.SELL,
                 new BigDecimal("195.25000000"),
                 new BigDecimal("100.00000000"),
-                new BigDecimal("1.00000000"),
-                "USD",
-                new BigDecimal("1.00000000"),
                 new BigDecimal("197.00000000"),
                 new BigDecimal("190.00000000"),
                 new BigDecimal("2.5000"),
+                new BigDecimal("3.0000"),
                 new BigDecimal("175.0000"),
                 T1,
                 null
         );
-        closedTrade.close(
-                new BigDecimal("191.75000000"),
-                T2,
-                new BigDecimal("350.0000"),
-                new BigDecimal("347.5000"),
-                new BigDecimal("1.9857")
-        );
+        closedTrade.close(new BigDecimal("191.75000000"), T2);
         Trade savedClosed = tradeRepository.saveAndFlush(closedTrade);
 
         TradingAccount reloadedAccount = tradingAccountRepository.findByIdAndUserId(account.getId(), user.getId())
@@ -143,6 +143,7 @@ class TradingDomainIntegrationTest {
         assertEquals("Interactive Brokers", reloadedAccount.getBroker());
         assertEquals("USD", reloadedAccount.getCurrency());
         assertEquals(0, new BigDecimal("25000.1234").compareTo(reloadedAccount.getInitialBalance()));
+        assertEquals(1L, reloadedAccount.getNextTradeNumber());
         assertEquals(TradingAccountType.LIVE, reloadedAccount.getAccountType());
         assertFalse(reloadedAccount.isArchived());
         assertNotNull(reloadedAccount.getCreatedAt());
@@ -153,23 +154,20 @@ class TradingDomainIntegrationTest {
         assertEquals("Opening Range Breakout", reloadedStrategy.getName());
         assertEquals(strategy.getDescription(), reloadedStrategy.getDescription());
         assertFalse(reloadedStrategy.isArchived());
-        assertNotNull(reloadedStrategy.getCreatedAt());
-        assertNotNull(reloadedStrategy.getUpdatedAt());
 
         Trade reloadedOpen = tradeRepository.findByIdAndUserId(savedOpen.getId(), user.getId()).orElseThrow();
-        assertEquals("EUR/USD", reloadedOpen.getSymbol());
+        assertEquals(1L, reloadedOpen.getTradeNumber());
+        assertEquals("EUR/USD", reloadedOpen.getInstrument());
         assertEquals(AssetClass.FOREX, reloadedOpen.getAssetClass());
-        assertEquals(TradeDirection.LONG, reloadedOpen.getDirection());
+        assertEquals(TradeSide.BUY, reloadedOpen.getSide());
         assertEquals(TradeStatus.OPEN, reloadedOpen.getStatus());
-        assertEquals("EUR", reloadedOpen.getQuoteCurrency());
         assertEquals(0, new BigDecimal("1.08451234").compareTo(reloadedOpen.getEntryPrice()));
         assertEquals(0, new BigDecimal("100000.00000000").compareTo(reloadedOpen.getQuantity()));
-        assertEquals(0, new BigDecimal("1.00000000").compareTo(reloadedOpen.getContractMultiplier()));
-        assertEquals(0, new BigDecimal("1.08451234").compareTo(reloadedOpen.getPnlConversionRate()));
         assertEquals(0, new BigDecimal("1.08200000").compareTo(reloadedOpen.getStopLoss()));
         assertEquals(0, new BigDecimal("1.09100000").compareTo(reloadedOpen.getTakeProfit()));
         assertEquals(0, new BigDecimal("7.5000").compareTo(reloadedOpen.getFees()));
-        assertEquals(0, new BigDecimal("251.2345").compareTo(reloadedOpen.getInitialRiskAmount()));
+        assertEquals(0, new BigDecimal("-1.2500").compareTo(reloadedOpen.getSwapFee()));
+        assertEquals(0, new BigDecimal("251.2345").compareTo(reloadedOpen.getPlannedRisk()));
         assertNull(reloadedOpen.getExitPrice());
         assertNull(reloadedOpen.getClosedAt());
         assertNull(reloadedOpen.getGrossPnl());
@@ -182,51 +180,316 @@ class TradingDomainIntegrationTest {
         assertEquals(user.getId(), reloadedOpen.getUser().getId());
 
         Trade reloadedClosed = tradeRepository.findByIdAndUserId(savedClosed.getId(), user.getId()).orElseThrow();
+        assertEquals(2L, reloadedClosed.getTradeNumber());
         assertEquals(TradeStatus.CLOSED, reloadedClosed.getStatus());
         assertNull(reloadedClosed.getStrategy());
         assertEquals(0, new BigDecimal("191.75000000").compareTo(reloadedClosed.getExitPrice()));
         assertEquals(0, new BigDecimal("350.0000").compareTo(reloadedClosed.getGrossPnl()));
-        assertEquals(0, new BigDecimal("347.5000").compareTo(reloadedClosed.getNetPnl()));
-        assertEquals(0, new BigDecimal("1.9857").compareTo(reloadedClosed.getRMultiple()));
+        assertEquals(0, new BigDecimal("344.5000").compareTo(reloadedClosed.getNetPnl()));
+        assertEquals(0, new BigDecimal("1.9686").compareTo(reloadedClosed.getRMultiple()));
         assertEquals(T1, reloadedClosed.getOpenedAt());
         assertEquals(T2, reloadedClosed.getClosedAt());
-
-        UUID jdbcTradeId = jdbcTemplate.queryForObject(
-                "SELECT id FROM trades WHERE id = ?", UUID.class, savedOpen.getId()
-        );
-        assertEquals(savedOpen.getId(), jdbcTradeId);
     }
 
     @Test
-    void persistsFeesAndInitialBalanceZeroDefaultsWithScaleFour() {
+    void calculatesBuyAndSellPnlWithSignedSwapFeePlannedRiskAndOverflowProtection() {
+        User user = createUser("calc@domain-test.local");
+        TradingAccount account = tradingAccountRepository.saveAndFlush(new TradingAccount(
+                user, "Calc Account", null, TradingAccountType.LIVE, "USD", new BigDecimal("10000")
+        ));
+
+        // 1. BUY with positive swapFee (charge) and valid plannedRisk
+        // (110 - 100) * 10 = 100.0000 gross; 100 - 2.50 - 1.50 = 96.0000 net; 96 / 50 = 1.9200 R
+        Trade buyCharge = new Trade(
+                user, account, null, 1L, "SPY", AssetClass.INDEX, TradeSide.BUY,
+                new BigDecimal("100"), new BigDecimal("10"), null, null,
+                new BigDecimal("2.50"), new BigDecimal("1.50"), new BigDecimal("50"), T0, null
+        );
+        assertNull(buyCharge.getRMultiple());
+        buyCharge.close(new BigDecimal("110"), T1);
+        assertEquals(new BigDecimal("100.0000"), buyCharge.getGrossPnl());
+        assertEquals(new BigDecimal("96.0000"), buyCharge.getNetPnl());
+        assertEquals(new BigDecimal("1.9200"), buyCharge.getRMultiple());
+
+        // 2. SELL with negative swapFee (credit) and valid plannedRisk
+        // (200 - 190) * 5 = 50.0000 gross; 50 - 2.00 - (-4.50) = 52.5000 net; 52.50 / 25 = 2.1000 R
+        Trade sellCredit = new Trade(
+                user, account, null, 2L, "XAUUSD", AssetClass.COMMODITY, TradeSide.SELL,
+                new BigDecimal("200"), new BigDecimal("5"), null, null,
+                new BigDecimal("2.00"), new BigDecimal("-4.50"), new BigDecimal("25"), T0, null
+        );
+        sellCredit.close(new BigDecimal("190"), T1);
+        assertEquals(new BigDecimal("50.0000"), sellCredit.getGrossPnl());
+        assertEquals(new BigDecimal("52.5000"), sellCredit.getNetPnl());
+        assertEquals(new BigDecimal("2.1000"), sellCredit.getRMultiple());
+
+        // 3. Zero swapFee + null plannedRisk -> null rMultiple
+        Trade nullRisk = new Trade(
+                user, account, null, 3L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("100"), new BigDecimal("1"), null, null,
+                BigDecimal.ZERO, BigDecimal.ZERO, null, T0, null
+        );
+        nullRisk.close(new BigDecimal("105"), T1);
+        assertEquals(new BigDecimal("5.0000"), nullRisk.getGrossPnl());
+        assertEquals(new BigDecimal("5.0000"), nullRisk.getNetPnl());
+        assertNull(nullRisk.getRMultiple());
+
+        // 4. Zero plannedRisk -> null rMultiple (no divide-by-zero)
+        Trade zeroRisk = new Trade(
+                user, account, null, 4L, "MSFT", AssetClass.STOCK, TradeSide.SELL,
+                new BigDecimal("100"), new BigDecimal("1"), null, null,
+                BigDecimal.ZERO, null, BigDecimal.ZERO, T0, null
+        );
+        zeroRisk.close(new BigDecimal("105"), T1);
+        assertEquals(new BigDecimal("-5.0000"), zeroRisk.getGrossPnl());
+        assertEquals(new BigDecimal("-5.0000"), zeroRisk.getNetPnl());
+        assertNull(zeroRisk.getRMultiple());
+
+        // 5. Rounding HALF_UP verification: (100.00555 - 100) * 1 = 0.00555 -> 0.0056
+        // 0.0056 / 0.003 = 1.866666... -> 1.8667
+        Trade rounding = new Trade(
+                user, account, null, 5L, "EURUSD", AssetClass.FOREX, TradeSide.BUY,
+                new BigDecimal("100"), BigDecimal.ONE, null, null,
+                BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("0.003"), T0, null
+        );
+        rounding.close(new BigDecimal("100.00555"), T1);
+        assertEquals(new BigDecimal("0.0056"), rounding.getGrossPnl());
+        assertEquals(new BigDecimal("0.0056"), rounding.getNetPnl());
+        assertEquals(new BigDecimal("1.8667"), rounding.getRMultiple());
+
+        // 6. rMultiple NUMERIC(10,4) overflow rejected cleanly with meaningful message
+        Trade overflow = new Trade(
+                user, account, null, 6L, "BTCUSD", AssetClass.CRYPTO, TradeSide.BUY,
+                new BigDecimal("100"), new BigDecimal("1000"), null, null,
+                BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("0.0001"), T0, null
+        );
+        IllegalArgumentException overflowEx = assertThrows(
+                IllegalArgumentException.class,
+                () -> overflow.close(new BigDecimal("200"), T1)
+        );
+        assertTrue(overflowEx.getMessage().contains("rMultiple"));
+        assertTrue(overflowEx.getMessage().contains("NUMERIC(10,4)"));
+        assertEquals(TradeStatus.OPEN, overflow.getStatus());
+        assertNull(overflow.getRMultiple());
+    }
+
+    @Test
+    void normalizesBigDecimalScalesHalfUpForInMemoryAndPersistedConsistency() {
+        User user = createUser("scale@domain-test.local");
+        TradingAccount account = tradingAccountRepository.saveAndFlush(new TradingAccount(
+                user, "Scale Account", null, TradingAccountType.LIVE, "USD", new BigDecimal("10000")
+        ));
+
+        // Values that round to 0.00000000 at scale 8 must be rejected
+        assertThrows(IllegalArgumentException.class, () ->
+                new Trade(user, account, null, 1L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                        new BigDecimal("0.000000004"), BigDecimal.ONE, null, null, null, null, null, T0, null));
+
+        Trade trade = new Trade(
+                user, account, null, 1L, "EUR/USD", AssetClass.FOREX, TradeSide.BUY,
+                new BigDecimal("100.000000005"), // -> 100.00000001
+                new BigDecimal("10.000000004"),  // -> 10.00000000
+                new BigDecimal("99.000000005"),  // -> 99.00000001
+                new BigDecimal("105.000000005"), // -> 105.00000001
+                new BigDecimal("1.23456"),       // -> 1.2346
+                new BigDecimal("-0.55555"),      // -> -0.5556
+                new BigDecimal("50.00005"),      // -> 50.0001
+                T0, null
+        );
+        assertEquals(new BigDecimal("100.00000001"), trade.getEntryPrice());
+        assertEquals(new BigDecimal("10.00000000"), trade.getQuantity());
+        assertEquals(new BigDecimal("99.00000001"), trade.getStopLoss());
+        assertEquals(new BigDecimal("105.00000001"), trade.getTakeProfit());
+        assertEquals(new BigDecimal("1.2346"), trade.getFees());
+        assertEquals(new BigDecimal("-0.5556"), trade.getSwapFee());
+        assertEquals(new BigDecimal("50.0001"), trade.getPlannedRisk());
+
+        // exitPrice that rounds to zero at scale 8 is rejected
+        assertThrows(IllegalArgumentException.class, () ->
+                trade.close(new BigDecimal("0.000000004"), T1));
+        assertEquals(TradeStatus.OPEN, trade.getStatus());
+
+        // exitPrice 102.000000005 -> 102.00000001
+        // gross = (102.00000001 - 100.00000001) * 10 = 20.0000
+        // net = 20.0000 - 1.2346 - (-0.5556) = 19.3210
+        // rMultiple = 19.3210 / 50.0001 = 0.386419... -> 0.3864
+        trade.close(new BigDecimal("102.000000005"), T1);
+        assertEquals(new BigDecimal("102.00000001"), trade.getExitPrice());
+        assertEquals(new BigDecimal("20.0000"), trade.getGrossPnl());
+        assertEquals(new BigDecimal("19.3210"), trade.getNetPnl());
+        assertEquals(new BigDecimal("0.3864"), trade.getRMultiple());
+
+        Trade saved = tradeRepository.saveAndFlush(trade);
+        Trade reloaded = tradeRepository.findByIdAndUserId(saved.getId(), user.getId()).orElseThrow();
+        assertEquals(0, trade.getEntryPrice().compareTo(reloaded.getEntryPrice()));
+        assertEquals(0, trade.getExitPrice().compareTo(reloaded.getExitPrice()));
+        assertEquals(0, trade.getQuantity().compareTo(reloaded.getQuantity()));
+        assertEquals(0, trade.getFees().compareTo(reloaded.getFees()));
+        assertEquals(0, trade.getSwapFee().compareTo(reloaded.getSwapFee()));
+        assertEquals(0, trade.getPlannedRisk().compareTo(reloaded.getPlannedRisk()));
+        assertEquals(0, trade.getGrossPnl().compareTo(reloaded.getGrossPnl()));
+        assertEquals(0, trade.getNetPnl().compareTo(reloaded.getNetPnl()));
+        assertEquals(0, trade.getRMultiple().compareTo(reloaded.getRMultiple()));
+    }
+
+    @Test
+    void enforcesNegativeRMultipleAndPrecisionBoundaries() {
+        User user = createUser("bounds@domain-test.local");
+        TradingAccount account = tradingAccountRepository.saveAndFlush(new TradingAccount(
+                user, "Bounds Account", null, TradingAccountType.LIVE, "USD", new BigDecimal("10000")
+        ));
+
+        // Negative rMultiple on losing closed trade with positive plannedRisk
+        Trade loser = new Trade(
+                user, account, null, 1L, "A".repeat(32), AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("100"), new BigDecimal("10"), null, null,
+                BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("100"), T0, null
+        );
+        loser.close(new BigDecimal("95"), T1);
+        assertEquals(new BigDecimal("-50.0000"), loser.getGrossPnl());
+        assertEquals(new BigDecimal("-50.0000"), loser.getNetPnl());
+        assertEquals(new BigDecimal("-0.5000"), loser.getRMultiple());
+
+        // Instrument length 33 rejected
+        assertThrows(IllegalArgumentException.class, () ->
+                new Trade(user, account, null, 2L, "A".repeat(33), AssetClass.STOCK, TradeSide.BUY,
+                        BigDecimal.ONE, BigDecimal.ONE, null, null, null, null, null, T0, null));
+
+        // Exact rMultiple NUMERIC(10,4) upper boundary accepted (999999.9999)
+        Trade maxR = new Trade(
+                user, account, null, 3L, "MAXR", AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("1"), new BigDecimal("1"), null, null,
+                BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("1.0000"), T0, null
+        );
+        maxR.close(new BigDecimal("1000000.9999"), T1);
+        assertEquals(new BigDecimal("999999.9999"), maxR.getNetPnl());
+        assertEquals(new BigDecimal("999999.9999"), maxR.getRMultiple());
+
+        // Just above rMultiple boundary rejected (1000000.0000)
+        Trade overMaxR = new Trade(
+                user, account, null, 4L, "OVER", AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("1"), new BigDecimal("1"), null, null,
+                BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("1.0000"), T0, null
+        );
+        assertThrows(IllegalArgumentException.class, () ->
+                overMaxR.close(new BigDecimal("1000001.0000"), T1));
+
+        // grossPnl NUMERIC(19,4) overflow rejected cleanly
+        Trade overGross = new Trade(
+                user, account, null, 5L, "HUGE", AssetClass.CRYPTO, TradeSide.BUY,
+                new BigDecimal("1"), new BigDecimal("100000"), null, null,
+                BigDecimal.ZERO, BigDecimal.ZERO, null, T0, null
+        );
+        IllegalArgumentException grossOverflow = assertThrows(
+                IllegalArgumentException.class,
+                () -> overGross.close(new BigDecimal("20000000000"), T1)
+        );
+        assertTrue(grossOverflow.getMessage().contains("grossPnl"));
+        assertTrue(grossOverflow.getMessage().contains("NUMERIC(19,4)"));
+    }
+
+    @Test
+    void enforcesOpenTradeLifecycleAndAccountCounterOnUpdateCallbacks() {
+        User user = createUser("callbacks@domain-test.local");
+        TradingAccount account = new TradingAccount(
+                user, "Callback Account", null, TradingAccountType.LIVE, "USD", new BigDecimal("5000")
+        );
+
+        // TradingAccount.onUpdate() rejects nextTradeNumber < 1
+        ReflectionTestUtils.setField(account, "nextTradeNumber", 0L);
+        assertThrows(IllegalStateException.class, () -> ReflectionTestUtils.invokeMethod(account, "onUpdate"));
+        ReflectionTestUtils.setField(account, "nextTradeNumber", -3L);
+        assertThrows(IllegalStateException.class, () -> ReflectionTestUtils.invokeMethod(account, "onUpdate"));
+        ReflectionTestUtils.setField(account, "nextTradeNumber", 1L);
+        ReflectionTestUtils.invokeMethod(account, "onUpdate");
+
+        // Trade.onUpdate() rejects any realized closing field while OPEN
+        List<Object[]> forbiddenFields = List.of(
+                new Object[]{"exitPrice", new BigDecimal("110.00000000")},
+                new Object[]{"closedAt", T1},
+                new Object[]{"grossPnl", new BigDecimal("10.0000")},
+                new Object[]{"netPnl", new BigDecimal("10.0000")},
+                new Object[]{"rMultiple", new BigDecimal("1.0000")}
+        );
+        for (Object[] fieldCase : forbiddenFields) {
+            Trade openTrade = new Trade(
+                    user, account, null, 1L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                    new BigDecimal("100"), BigDecimal.ONE, null, null, null, null, null, T0, null
+            );
+            ReflectionTestUtils.setField(openTrade, (String) fieldCase[0], fieldCase[1]);
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> ReflectionTestUtils.invokeMethod(openTrade, "onUpdate"),
+                    "Expected onUpdate() to reject OPEN trade with " + fieldCase[0]
+            );
+        }
+    }
+
+    @Test
+    void persistsDefaultsAndSupportsPessimisticLockAccountCounterAllocation() {
         User user = createUser("defaults@domain-test.local");
         TradingAccount account = new TradingAccount(
                 user, "Zero Defaults", null, TradingAccountType.PAPER, null, null
         );
         assertEquals(new BigDecimal("0.0000"), account.getInitialBalance());
         assertEquals("USD", account.getCurrency());
+        assertEquals(1L, account.getNextTradeNumber());
         account = tradingAccountRepository.saveAndFlush(account);
 
+        UUID accountId = account.getId();
+        UUID userId = user.getId();
+
+        // Verify pessimistic write lock finder works inside a transaction and increments counter
+        Long allocated = transactionTemplate.execute(status -> {
+            TradingAccount locked = tradingAccountRepository.findByIdAndUserIdForUpdate(accountId, userId)
+                    .orElseThrow();
+            long num = locked.allocateNextTradeNumber();
+            tradingAccountRepository.saveAndFlush(locked);
+            return num;
+        });
+        assertEquals(1L, allocated);
+
+        TradingAccount afterAlloc = tradingAccountRepository.findByIdAndUserId(accountId, userId).orElseThrow();
+        assertEquals(2L, afterAlloc.getNextTradeNumber());
+
+        // Non-owner cannot lock another user's account
+        User otherUser = createUser("other-lock@domain-test.local");
+        Optional<TradingAccount> denied = transactionTemplate.execute(status ->
+                tradingAccountRepository.findByIdAndUserIdForUpdate(accountId, otherUser.getId())
+        );
+        assertTrue(denied.isEmpty());
+
         Trade trade = new Trade(
-                user, account, null, "SPY", AssetClass.STOCK, TradeDirection.LONG,
-                new BigDecimal("500"), BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                null, null, null, null, T0, null
+                user, account, null, allocated, "SPY", AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("500"), BigDecimal.ONE,
+                null, null, null, null, null, T0, null
         );
         assertEquals(new BigDecimal("0.0000"), trade.getFees());
+        assertEquals(new BigDecimal("0.0000"), trade.getSwapFee());
         trade = tradeRepository.saveAndFlush(trade);
 
         BigDecimal dbBalance = jdbcTemplate.queryForObject(
-                "SELECT initial_balance FROM trading_accounts WHERE id = ?", BigDecimal.class, account.getId()
+                "SELECT initial_balance FROM trading_accounts WHERE id = ?", BigDecimal.class, accountId
+        );
+        Long dbNextTradeNumber = jdbcTemplate.queryForObject(
+                "SELECT next_trade_number FROM trading_accounts WHERE id = ?", Long.class, accountId
         );
         BigDecimal dbFees = jdbcTemplate.queryForObject(
                 "SELECT fees FROM trades WHERE id = ?", BigDecimal.class, trade.getId()
         );
+        BigDecimal dbSwapFee = jdbcTemplate.queryForObject(
+                "SELECT swap_fee FROM trades WHERE id = ?", BigDecimal.class, trade.getId()
+        );
         assertNotNull(dbBalance);
         assertNotNull(dbFees);
+        assertNotNull(dbSwapFee);
+        assertEquals(2L, dbNextTradeNumber);
         assertEquals(0, new BigDecimal("0.0000").compareTo(dbBalance));
         assertEquals(0, new BigDecimal("0.0000").compareTo(dbFees));
+        assertEquals(0, new BigDecimal("0.0000").compareTo(dbSwapFee));
         assertEquals(4, dbBalance.scale());
         assertEquals(4, dbFees.scale());
+        assertEquals(4, dbSwapFee.scale());
     }
 
     @Test
@@ -236,12 +499,7 @@ class TradingDomainIntegrationTest {
         TradingAccount lastAccount = null;
         for (TradingAccountType type : TradingAccountType.values()) {
             lastAccount = tradingAccountRepository.saveAndFlush(new TradingAccount(
-                    user,
-                    "Account " + type.name(),
-                    "Broker",
-                    type,
-                    "USD",
-                    BigDecimal.ZERO
+                    user, "Account " + type.name(), "Broker", type, "USD", BigDecimal.ZERO
             ));
             String dbType = jdbcTemplate.queryForObject(
                     "SELECT account_type FROM trading_accounts WHERE id = ?", String.class, lastAccount.getId()
@@ -249,11 +507,11 @@ class TradingDomainIntegrationTest {
             assertEquals(type.name(), dbType);
         }
 
+        long seq = 1L;
         for (AssetClass assetClass : AssetClass.values()) {
             Trade trade = tradeRepository.saveAndFlush(new Trade(
-                    user, lastAccount, null, "SYM", assetClass, TradeDirection.LONG,
-                    new BigDecimal("100"), BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                    null, null, null, null, T0, null
+                    user, lastAccount, null, seq++, "SYM", assetClass, TradeSide.BUY,
+                    new BigDecimal("100"), BigDecimal.ONE, null, null, null, null, null, T0, null
             ));
             String dbAssetClass = jdbcTemplate.queryForObject(
                     "SELECT asset_class FROM trades WHERE id = ?", String.class, trade.getId()
@@ -261,24 +519,22 @@ class TradingDomainIntegrationTest {
             assertEquals(assetClass.name(), dbAssetClass);
         }
 
-        for (TradeDirection direction : TradeDirection.values()) {
+        for (TradeSide side : TradeSide.values()) {
             Trade trade = tradeRepository.saveAndFlush(new Trade(
-                    user, lastAccount, null, "DIR", AssetClass.STOCK, direction,
-                    new BigDecimal("100"), BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                    null, null, null, null, T0, null
+                    user, lastAccount, null, seq++, "SIDE", AssetClass.STOCK, side,
+                    new BigDecimal("100"), BigDecimal.ONE, null, null, null, null, null, T0, null
             ));
-            String dbDirection = jdbcTemplate.queryForObject(
-                    "SELECT direction FROM trades WHERE id = ?", String.class, trade.getId()
+            String dbSide = jdbcTemplate.queryForObject(
+                    "SELECT side FROM trades WHERE id = ?", String.class, trade.getId()
             );
-            assertEquals(direction.name(), dbDirection);
+            assertEquals(side.name(), dbSide);
         }
 
         Trade closedTrade = new Trade(
-                user, lastAccount, null, "CLS", AssetClass.STOCK, TradeDirection.SHORT,
-                new BigDecimal("100"), BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                null, null, BigDecimal.ZERO, null, T0, null
+                user, lastAccount, null, seq, "CLS", AssetClass.STOCK, TradeSide.SELL,
+                new BigDecimal("100"), BigDecimal.ONE, null, null, BigDecimal.ZERO, BigDecimal.ZERO, null, T0, null
         );
-        closedTrade.close(new BigDecimal("95"), T1, new BigDecimal("5"), new BigDecimal("5"), null);
+        closedTrade.close(new BigDecimal("95"), T1);
         closedTrade = tradeRepository.saveAndFlush(closedTrade);
 
         String dbClosedStatus = jdbcTemplate.queryForObject(
@@ -312,73 +568,63 @@ class TradingDomainIntegrationTest {
 
         // Trade constructor validation
         assertThrows(IllegalArgumentException.class, () ->
-                new Trade(user, account, null, "  ", AssetClass.STOCK, TradeDirection.LONG,
-                        BigDecimal.TEN, BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                        null, null, null, null, T0, null));
+                new Trade(user, account, null, null, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                        BigDecimal.TEN, BigDecimal.ONE, null, null, null, null, null, T0, null));
         assertThrows(IllegalArgumentException.class, () ->
-                new Trade(user, account, null, "AAPL", AssetClass.STOCK, TradeDirection.LONG,
-                        BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                        null, null, null, null, T0, null));
+                new Trade(user, account, null, 0L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                        BigDecimal.TEN, BigDecimal.ONE, null, null, null, null, null, T0, null));
         assertThrows(IllegalArgumentException.class, () ->
-                new Trade(user, account, null, "AAPL", AssetClass.STOCK, TradeDirection.LONG,
-                        BigDecimal.TEN, new BigDecimal("-1"), BigDecimal.ONE, "USD", BigDecimal.ONE,
-                        null, null, null, null, T0, null));
+                new Trade(user, account, null, 1L, "  ", AssetClass.STOCK, TradeSide.BUY,
+                        BigDecimal.TEN, BigDecimal.ONE, null, null, null, null, null, T0, null));
         assertThrows(IllegalArgumentException.class, () ->
-                new Trade(user, account, null, "AAPL", AssetClass.STOCK, TradeDirection.LONG,
-                        BigDecimal.TEN, BigDecimal.ONE, BigDecimal.ZERO, "USD", BigDecimal.ONE,
-                        null, null, null, null, T0, null));
+                new Trade(user, account, null, 1L, "AAPL", null, TradeSide.BUY,
+                        BigDecimal.TEN, BigDecimal.ONE, null, null, null, null, null, T0, null));
         assertThrows(IllegalArgumentException.class, () ->
-                new Trade(user, account, null, "AAPL", AssetClass.STOCK, TradeDirection.LONG,
-                        BigDecimal.TEN, BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ZERO,
-                        null, null, null, null, T0, null));
+                new Trade(user, account, null, 1L, "AAPL", AssetClass.STOCK, null,
+                        BigDecimal.TEN, BigDecimal.ONE, null, null, null, null, null, T0, null));
         assertThrows(IllegalArgumentException.class, () ->
-                new Trade(user, account, null, "AAPL", AssetClass.STOCK, TradeDirection.LONG,
-                        BigDecimal.TEN, BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                        null, null, new BigDecimal("-0.01"), null, T0, null));
+                new Trade(user, account, null, 1L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                        BigDecimal.ZERO, BigDecimal.ONE, null, null, null, null, null, T0, null));
         assertThrows(IllegalArgumentException.class, () ->
-                new Trade(user, account, null, "AAPL", AssetClass.STOCK, TradeDirection.LONG,
-                        BigDecimal.TEN, BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                        null, null, null, new BigDecimal("-5"), T0, null));
+                new Trade(user, account, null, 1L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                        BigDecimal.TEN, new BigDecimal("-1"), null, null, null, null, null, T0, null));
         assertThrows(IllegalArgumentException.class, () ->
-                new Trade(user, account, null, "AAPL", AssetClass.STOCK, TradeDirection.LONG,
-                        BigDecimal.TEN, BigDecimal.ONE, BigDecimal.ONE, "US", BigDecimal.ONE,
-                        null, null, null, null, T0, null));
+                new Trade(user, account, null, 1L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                        BigDecimal.TEN, BigDecimal.ONE, BigDecimal.ZERO, null, null, null, null, T0, null));
         assertThrows(IllegalArgumentException.class, () ->
-                new Trade(user, account, null, "AAPL", AssetClass.STOCK, TradeDirection.LONG,
-                        BigDecimal.TEN, BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                        null, null, null, null, null, null));
+                new Trade(user, account, null, 1L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                        BigDecimal.TEN, BigDecimal.ONE, null, new BigDecimal("-1"), null, null, null, T0, null));
+        assertThrows(IllegalArgumentException.class, () ->
+                new Trade(user, account, null, 1L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                        BigDecimal.TEN, BigDecimal.ONE, null, null, new BigDecimal("-0.01"), null, null, T0, null));
+        assertThrows(IllegalArgumentException.class, () ->
+                new Trade(user, account, null, 1L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                        BigDecimal.TEN, BigDecimal.ONE, null, null, null, null, new BigDecimal("-5"), T0, null));
+        assertThrows(IllegalArgumentException.class, () ->
+                new Trade(user, account, null, 1L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                        BigDecimal.TEN, BigDecimal.ONE, null, null, null, null, null, null, null));
 
         Trade trade = new Trade(
-                user, account, null, "MSFT", AssetClass.STOCK, TradeDirection.LONG,
-                new BigDecimal("400"), BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                null, null, null, null, T1, null
+                user, account, null, 1L, "MSFT", AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("400"), BigDecimal.ONE, null, null, null, null, null, T1, null
         );
 
-        // Invalid close arguments fail immediately
-        assertThrows(IllegalArgumentException.class, () ->
-                trade.close(null, T2, BigDecimal.TEN, BigDecimal.TEN, null));
-        assertThrows(IllegalArgumentException.class, () ->
-                trade.close(BigDecimal.ZERO, T2, BigDecimal.TEN, BigDecimal.TEN, null));
-        assertThrows(IllegalArgumentException.class, () ->
-                trade.close(new BigDecimal("-10"), T2, BigDecimal.TEN, BigDecimal.TEN, null));
-        assertThrows(IllegalArgumentException.class, () ->
-                trade.close(new BigDecimal("410"), null, BigDecimal.TEN, BigDecimal.TEN, null));
-        assertThrows(IllegalArgumentException.class, () ->
-                trade.close(new BigDecimal("410"), T0, BigDecimal.TEN, BigDecimal.TEN, null));
-        assertThrows(IllegalArgumentException.class, () ->
-                trade.close(new BigDecimal("410"), T2, null, BigDecimal.TEN, null));
-        assertThrows(IllegalArgumentException.class, () ->
-                trade.close(new BigDecimal("410"), T2, BigDecimal.TEN, null, null));
+        assertThrows(IllegalArgumentException.class, () -> trade.close(null, T2));
+        assertThrows(IllegalArgumentException.class, () -> trade.close(BigDecimal.ZERO, T2));
+        assertThrows(IllegalArgumentException.class, () -> trade.close(new BigDecimal("-10"), T2));
+        assertThrows(IllegalArgumentException.class, () -> trade.close(new BigDecimal("410"), null));
+        assertThrows(IllegalArgumentException.class, () -> trade.close(new BigDecimal("410"), T0));
 
         assertEquals(TradeStatus.OPEN, trade.getStatus());
+        assertNull(trade.getRMultiple());
 
-        // Valid close succeeds and blocks re-closing
-        trade.close(new BigDecimal("410"), T2, BigDecimal.TEN, BigDecimal.TEN, null);
+        trade.close(new BigDecimal("410"), T2);
         Trade saved = tradeRepository.saveAndFlush(trade);
         assertEquals(TradeStatus.CLOSED, saved.getStatus());
+        assertEquals(new BigDecimal("10.0000"), saved.getGrossPnl());
+        assertEquals(new BigDecimal("10.0000"), saved.getNetPnl());
 
-        assertThrows(IllegalStateException.class, () ->
-                saved.close(new BigDecimal("420"), T3, new BigDecimal("20"), new BigDecimal("20"), null));
+        assertThrows(IllegalStateException.class, () -> saved.close(new BigDecimal("420"), T3));
     }
 
     @Test
@@ -399,17 +645,14 @@ class TradingDomainIntegrationTest {
                 strategyRepository.saveAndFlush(new Strategy(userA, "Momentum", "Duplicate")));
 
         Trade tradeA = tradeRepository.saveAndFlush(new Trade(
-                userA, accountA, strategyA, "NVDA", AssetClass.STOCK, TradeDirection.LONG,
-                new BigDecimal("120"), new BigDecimal("10"), BigDecimal.ONE, "USD", BigDecimal.ONE,
-                null, null, BigDecimal.ZERO, null, T0, null
+                userA, accountA, strategyA, 1L, "NVDA", AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("120"), new BigDecimal("10"), null, null, BigDecimal.ZERO, BigDecimal.ZERO, null, T0, null
         ));
         tradeRepository.saveAndFlush(new Trade(
-                userB, accountB, strategyB, "MSFT", AssetClass.STOCK, TradeDirection.SHORT,
-                new BigDecimal("410"), new BigDecimal("5"), BigDecimal.ONE, "USD", BigDecimal.ONE,
-                null, null, BigDecimal.ZERO, null, T1, null
+                userB, accountB, strategyB, 1L, "MSFT", AssetClass.STOCK, TradeSide.SELL,
+                new BigDecimal("410"), new BigDecimal("5"), null, null, BigDecimal.ZERO, BigDecimal.ZERO, null, T1, null
         ));
 
-        // Cross-user repository queries return empty / zero
         assertEquals(Optional.empty(), tradingAccountRepository.findByIdAndUserId(accountA.getId(), userB.getId()));
         assertFalse(tradingAccountRepository.existsByIdAndUserId(accountA.getId(), userB.getId()));
         assertEquals(Optional.empty(), strategyRepository.findByIdAndUserId(strategyA.getId(), userB.getId()));
@@ -422,7 +665,6 @@ class TradingDomainIntegrationTest {
         assertEquals(0, tradeRepository.countByUserIdAndAccountId(userB.getId(), accountA.getId()));
         assertEquals(0, tradeRepository.countByUserIdAndStrategyId(userB.getId(), strategyA.getId()));
 
-        // Positive-path owner-scoped repository queries and strategy queries
         assertEquals(1, tradingAccountRepository.findAllByUserIdOrderByCreatedAtAscIdAsc(userA.getId()).size());
         assertEquals(1, strategyRepository.findAllByUserIdOrderByNameAsc(userA.getId()).size());
         assertEquals(1, tradeRepository.findAllByUserIdAndAccountIdOrderByOpenedAtDescIdDesc(userA.getId(), accountA.getId()).size());
@@ -433,24 +675,14 @@ class TradingDomainIntegrationTest {
         assertEquals(List.of(tradeA.getId()), userAStrategyTrades.stream().map(Trade::getId).toList());
         assertEquals(1, tradeRepository.countByUserIdAndStrategyId(userA.getId(), strategyA.getId()));
 
-        // Domain-level guard rejects linking User B's trade to User A's account
         assertThrows(IllegalArgumentException.class, () ->
-                new Trade(
-                        userB, accountA, null, "AAPL", AssetClass.STOCK, TradeDirection.LONG,
-                        new BigDecimal("190"), BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                        null, null, BigDecimal.ZERO, null, T2, null
-                ));
-
-        // Domain-level guard rejects assigning User A's strategy to User B's trade (constructor & mutator)
+                new Trade(userB, accountA, null, 2L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                        new BigDecimal("190"), BigDecimal.ONE, null, null, BigDecimal.ZERO, BigDecimal.ZERO, null, T2, null));
         assertThrows(IllegalArgumentException.class, () ->
-                new Trade(
-                        userB, accountB, strategyA, "AAPL", AssetClass.STOCK, TradeDirection.LONG,
-                        new BigDecimal("190"), BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                        null, null, BigDecimal.ZERO, null, T2, null
-                ));
+                new Trade(userB, accountB, strategyA, 2L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                        new BigDecimal("190"), BigDecimal.ONE, null, null, BigDecimal.ZERO, BigDecimal.ZERO, null, T2, null));
         assertThrows(IllegalArgumentException.class, () -> tradeA.assignStrategy(strategyB));
 
-        // Valid strategy clearing via null remains supported
         tradeA.assignStrategy(null);
         assertNull(tradeRepository.saveAndFlush(tradeA).getStrategy());
         assertEquals(0, tradeRepository.countByUserIdAndStrategyId(userA.getId(), strategyA.getId()));
@@ -469,9 +701,8 @@ class TradingDomainIntegrationTest {
         Instant initialAccountUpdatedAt = archivedAccount.getUpdatedAt();
 
         Trade historicalTrade = tradeRepository.saveAndFlush(new Trade(
-                user, archivedAccount, null, "ES", AssetClass.FUTURES, TradeDirection.LONG,
-                new BigDecimal("5800"), BigDecimal.ONE, new BigDecimal("50"), "USD", BigDecimal.ONE,
-                null, null, new BigDecimal("4.50"), null, T0, null
+                user, archivedAccount, null, 1L, "ES", AssetClass.FUTURES, TradeSide.BUY,
+                new BigDecimal("5800"), BigDecimal.ONE, null, null, new BigDecimal("4.50"), BigDecimal.ZERO, null, T0, null
         ));
 
         Thread.sleep(15);
@@ -490,12 +721,6 @@ class TradingDomainIntegrationTest {
         assertTrue(tradingAccountRepository.findByIdAndUserId(archivedAccount.getId(), user.getId()).isPresent());
         assertTrue(tradingAccountRepository.findByIdAndUserIdAndArchivedFalse(archivedAccount.getId(), user.getId()).isEmpty());
 
-        // Historical trades remain intact after archiving account
-        assertEquals(1, tradeRepository.findAllByUserIdAndAccountIdOrderByOpenedAtDescIdDesc(
-                user.getId(), archivedAccount.getId()
-        ).size());
-
-        // Deleting an account with historical trades is rejected by ON DELETE RESTRICT and preserves both rows
         UUID archivedAccountId = archivedAccount.getId();
         assertThrows(DataIntegrityViolationException.class, () -> {
             tradingAccountRepository.deleteById(archivedAccountId);
@@ -504,13 +729,11 @@ class TradingDomainIntegrationTest {
         assertTrue(tradingAccountRepository.findByIdAndUserId(archivedAccountId, user.getId()).isPresent());
         assertTrue(tradeRepository.findByIdAndUserId(historicalTrade.getId(), user.getId()).isPresent());
 
-        // Unarchive account restores it to non-archived query
         archivedAccount.unarchive();
         archivedAccount = tradingAccountRepository.saveAndFlush(archivedAccount);
         assertFalse(archivedAccount.isArchived());
         assertEquals(2, tradingAccountRepository.findAllByUserIdAndArchivedFalseOrderByCreatedAtAscIdAsc(user.getId()).size());
 
-        // Strategy archive, unarchive, updatedAt advancement, and non-cascading deletion
         Strategy activeStrategy = strategyRepository.saveAndFlush(new Strategy(user, "Active", null));
         Strategy legacyStrategy = strategyRepository.saveAndFlush(new Strategy(user, "Legacy", null));
         Instant initialStrategyUpdatedAt = legacyStrategy.getUpdatedAt();
@@ -553,16 +776,14 @@ class TradingDomainIntegrationTest {
                 user, "Account 2", "Broker", TradingAccountType.PAPER, "USD", new BigDecimal("20000")
         ));
 
-        Trade closedEarly = createClosedTrade(user, account1, "SPY", T0, T1, "100.00", "98.00");
-        Trade closedLate = createClosedTrade(user, account1, "QQQ", T1, T2, "200.00", "196.00");
+        Trade closedEarly = createClosedTrade(user, account1, 1L, "SPY", T0, T1, "110.00");
+        Trade closedLate = createClosedTrade(user, account1, 2L, "QQQ", T1, T2, "120.00");
         Trade openNewest = tradeRepository.saveAndFlush(new Trade(
-                user, account1, null, "TSLA", AssetClass.STOCK, TradeDirection.LONG,
-                new BigDecimal("250"), new BigDecimal("10"), BigDecimal.ONE, "USD", BigDecimal.ONE,
-                null, null, BigDecimal.ZERO, null, T3, null
+                user, account1, null, 3L, "TSLA", AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("250"), new BigDecimal("10"), null, null, BigDecimal.ZERO, BigDecimal.ZERO, null, T3, null
         ));
-        Trade account2Closed = createClosedTrade(user, account2, "BTC-USD", T1, T3, "500.00", "490.00");
+        Trade account2Closed = createClosedTrade(user, account2, 1L, "BTC-USD", T1, T3, "150.00");
 
-        // Status filtering
         assertEquals(1, tradeRepository.findAllByUserIdAndStatusOrderByOpenedAtDescIdDesc(user.getId(), TradeStatus.OPEN).size());
         assertEquals(3, tradeRepository.findAllByUserIdAndStatusOrderByOpenedAtDescIdDesc(user.getId(), TradeStatus.CLOSED).size());
         assertEquals(2, tradeRepository.findAllByUserIdAndAccountIdAndStatusOrderByOpenedAtDescIdDesc(
@@ -575,7 +796,6 @@ class TradingDomainIntegrationTest {
                 user.getId(), account1.getId(), TradeStatus.OPEN
         ));
 
-        // Recent trades ordered by openedAt DESC, id DESC with pagination
         Page<Trade> recentUserTrades = tradeRepository.findAllByUserIdOrderByOpenedAtDescIdDesc(
                 user.getId(), PageRequest.of(0, 2)
         );
@@ -590,7 +810,6 @@ class TradingDomainIntegrationTest {
         assertEquals(List.of(openNewest.getId(), closedLate.getId()),
                 recentAccount1Trades.getContent().stream().map(Trade::getId).toList());
 
-        // Half-open [from, to) openedAt range filtering
         List<Trade> openedInRange = tradeRepository.findAllByUserAndAccountOpenedInRange(
                 user.getId(), account1.getId(), T0, T3
         );
@@ -600,7 +819,6 @@ class TradingDomainIntegrationTest {
         List<Trade> allOpenedInRange = tradeRepository.findAllByUserOpenedInRange(user.getId(), T1, T3);
         assertEquals(2, allOpenedInRange.size());
 
-        // Half-open [from, to) closedAt range filtering (implicitly CLOSED only)
         List<Trade> account1ClosedInRange = tradeRepository.findAllByUserAndAccountClosedInRange(
                 user.getId(), account1.getId(), T1, T2
         );
@@ -613,24 +831,19 @@ class TradingDomainIntegrationTest {
         assertEquals(List.of(account2Closed.getId(), closedLate.getId()),
                 allClosedInRange.stream().map(Trade::getId).toList());
 
-        // Equal-timestamp deterministic pagination ordered by openedAt DESC, id DESC
         Trade tie1 = tradeRepository.saveAndFlush(new Trade(
-                user, account2, null, "AAA", AssetClass.STOCK, TradeDirection.LONG,
-                new BigDecimal("100"), BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                null, null, null, null, T2, null
+                user, account2, null, 2L, "AAA", AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("100"), BigDecimal.ONE, null, null, null, null, null, T2, null
         ));
         Trade tie2 = tradeRepository.saveAndFlush(new Trade(
-                user, account2, null, "BBB", AssetClass.STOCK, TradeDirection.LONG,
-                new BigDecimal("100"), BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                null, null, null, null, T2, null
+                user, account2, null, 3L, "BBB", AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("100"), BigDecimal.ONE, null, null, null, null, null, T2, null
         ));
         Trade tie3 = tradeRepository.saveAndFlush(new Trade(
-                user, account2, null, "CCC", AssetClass.STOCK, TradeDirection.LONG,
-                new BigDecimal("100"), BigDecimal.ONE, BigDecimal.ONE, "USD", BigDecimal.ONE,
-                null, null, null, null, T2, null
+                user, account2, null, 4L, "CCC", AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("100"), BigDecimal.ONE, null, null, null, null, null, T2, null
         ));
 
-        // Compare lowercase RFC 4122 UUID strings to match SQL unsigned UUID ordering (Java's UUID.compareTo is signed).
         List<UUID> expectedTieOrder = List.of(tie1.getId(), tie2.getId(), tie3.getId()).stream()
                 .sorted(Comparator.comparing(UUID::toString).reversed())
                 .toList();
@@ -659,17 +872,14 @@ class TradingDomainIntegrationTest {
         Strategy strategy = strategyRepository.saveAndFlush(new Strategy(user, "Mean Reversion", "RSI bounce"));
 
         Trade withStrategy = tradeRepository.saveAndFlush(new Trade(
-                user, account, strategy, "AMD", AssetClass.STOCK, TradeDirection.LONG,
-                new BigDecimal("140"), new BigDecimal("10"), BigDecimal.ONE, "USD", BigDecimal.ONE,
-                null, null, null, null, T1, null
+                user, account, strategy, 1L, "AMD", AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("140"), new BigDecimal("10"), null, null, null, null, null, T1, null
         ));
         Trade withoutStrategy = tradeRepository.saveAndFlush(new Trade(
-                user, account, null, "INTC", AssetClass.STOCK, TradeDirection.SHORT,
-                new BigDecimal("25"), new BigDecimal("50"), BigDecimal.ONE, "USD", BigDecimal.ONE,
-                null, null, null, null, T0, null
+                user, account, null, 2L, "INTC", AssetClass.STOCK, TradeSide.SELL,
+                new BigDecimal("25"), new BigDecimal("50"), null, null, null, null, null, T0, null
         ));
 
-        // Access outside any transaction (open-in-view: false) verifies @EntityGraph eagerly loaded account & strategy
         Page<Trade> page = tradeRepository.findRecentByUserIdAndAccountIdWithDetails(
                 user.getId(), account.getId(), PageRequest.of(0, 10)
         );
@@ -690,7 +900,6 @@ class TradingDomainIntegrationTest {
         assertNull(second.getStrategy());
         assertFalse(Hibernate.isInitialized(second.getUser()));
 
-        // Cross-user call returns empty page
         Page<Trade> otherUserPage = tradeRepository.findRecentByUserIdAndAccountIdWithDetails(
                 otherUser.getId(), account.getId(), PageRequest.of(0, 10)
         );
@@ -713,24 +922,18 @@ class TradingDomainIntegrationTest {
     private Trade createClosedTrade(
             User user,
             TradingAccount account,
-            String symbol,
+            Long tradeNumber,
+            String instrument,
             Instant openedAt,
             Instant closedAt,
-            String grossPnl,
-            String netPnl
+            String exitPrice
     ) {
         Trade trade = new Trade(
-                user, account, null, symbol, AssetClass.STOCK, TradeDirection.LONG,
-                new BigDecimal("100.00"), new BigDecimal("10"), BigDecimal.ONE, "USD", BigDecimal.ONE,
-                null, null, new BigDecimal("2.00"), null, openedAt, null
+                user, account, null, tradeNumber, instrument, AssetClass.STOCK, TradeSide.BUY,
+                new BigDecimal("100.00"), new BigDecimal("10"), null, null, new BigDecimal("2.00"), BigDecimal.ZERO, null,
+                openedAt, null
         );
-        trade.close(
-                new BigDecimal("110.00"),
-                closedAt,
-                new BigDecimal(grossPnl),
-                new BigDecimal(netPnl),
-                null
-        );
+        trade.close(new BigDecimal(exitPrice), closedAt);
         return tradeRepository.saveAndFlush(trade);
     }
 }

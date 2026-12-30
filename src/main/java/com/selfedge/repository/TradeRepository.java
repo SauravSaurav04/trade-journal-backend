@@ -145,6 +145,7 @@ public interface TradeRepository extends JpaRepository<Trade, UUID> {
                         COALESCE(SUM(t.net_pnl), 0) AS netPnl,
                         COALESCE(SUM(t.gross_pnl), 0) AS grossPnl,
                         COALESCE(SUM(t.fees), 0) AS totalFees,
+                        COALESCE(SUM(t.swap_fee), 0) AS totalSwapFees,
                         COALESCE(SUM(CASE WHEN t.net_pnl > 0 THEN 1 ELSE 0 END), 0) AS wins,
                         COALESCE(SUM(CASE WHEN t.net_pnl < 0 THEN 1 ELSE 0 END), 0) AS losses,
                         COALESCE(SUM(CASE WHEN t.net_pnl = 0 THEN 1 ELSE 0 END), 0) AS breakEven,
@@ -173,6 +174,7 @@ public interface TradeRepository extends JpaRepository<Trade, UUID> {
                         COALESCE(SUM(t.net_pnl), 0) AS netPnl,
                         COALESCE(SUM(t.gross_pnl), 0) AS grossPnl,
                         COALESCE(SUM(t.fees), 0) AS totalFees,
+                        COALESCE(SUM(t.swap_fee), 0) AS totalSwapFees,
                         COALESCE(SUM(CASE WHEN t.net_pnl > 0 THEN 1 ELSE 0 END), 0) AS wins,
                         COALESCE(SUM(CASE WHEN t.net_pnl < 0 THEN 1 ELSE 0 END), 0) AS losses,
                         COALESCE(SUM(CASE WHEN t.net_pnl = 0 THEN 1 ELSE 0 END), 0) AS breakEven,
@@ -281,6 +283,7 @@ public interface TradeRepository extends JpaRepository<Trade, UUID> {
         BigDecimal getNetPnl();
         BigDecimal getGrossPnl();
         BigDecimal getTotalFees();
+        BigDecimal getTotalSwapFees();
         long getWins();
         long getLosses();
         long getBreakEven();
@@ -395,7 +398,7 @@ public interface TradeRepository extends JpaRepository<Trade, UUID> {
     @Query("""
             SELECT
                 t.id AS id,
-                t.symbol AS symbol,
+                t.instrument AS instrument,
                 t.netPnl AS netPnl,
                 t.closedAt AS closedAt
             FROM Trade t
@@ -418,7 +421,7 @@ public interface TradeRepository extends JpaRepository<Trade, UUID> {
     @Query("""
             SELECT
                 t.id AS id,
-                t.symbol AS symbol,
+                t.instrument AS instrument,
                 t.netPnl AS netPnl,
                 t.closedAt AS closedAt
             FROM Trade t
@@ -436,7 +439,7 @@ public interface TradeRepository extends JpaRepository<Trade, UUID> {
 
     interface TradePnlCurvePointProjection {
         UUID getId();
-        String getSymbol();
+        String getInstrument();
         BigDecimal getNetPnl();
         Instant getClosedAt();
     }

@@ -1,7 +1,11 @@
 package com.selfedge.repository;
 
 import com.selfedge.entity.TradingAccount;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 import java.util.Optional;
@@ -16,6 +20,13 @@ public interface TradingAccountRepository extends JpaRepository<TradingAccount, 
     List<TradingAccount> findAllByUserIdAndArchivedFalseOrderByCreatedAtAscIdAsc(UUID userId);
 
     Optional<TradingAccount> findByIdAndUserId(UUID id, UUID userId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT a FROM TradingAccount a WHERE a.id = :id AND a.user.id = :userId")
+    Optional<TradingAccount> findByIdAndUserIdForUpdate(
+            @Param("id") UUID id,
+            @Param("userId") UUID userId
+    );
 
     Optional<TradingAccount> findByIdAndUserIdAndArchivedFalse(UUID id, UUID userId);
 

@@ -58,7 +58,7 @@ public class DashboardTradePnlCurveService {
         List<TradePnlCurveItem> trades = rows.stream()
                 .map(row -> new TradePnlCurveItem(
                         row.getId(),
-                        row.getSymbol(),
+                        row.getInstrument(),
                         formatMoney(row.getNetPnl()),
                         row.getClosedAt()
                 ))

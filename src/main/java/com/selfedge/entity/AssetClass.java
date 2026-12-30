@@ -6,5 +6,7 @@ public enum AssetClass {
     FOREX,
     CRYPTO,
     FUTURES,
+    COMMODITY,
+    INDEX,
     OTHER
 }
