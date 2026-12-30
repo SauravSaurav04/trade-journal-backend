@@ -55,10 +55,11 @@
 - Final **percentage** and **ratio** values are also serialized as decimal strings rounded to **scale 2** using **`RoundingMode.HALF_UP`**.
 - **Counts** (`wins`, `losses`, `breakEven`, `totalClosedTrades`, `openTradesCount`, `tradeCount`) are JSON integers.
 - Nullable metrics return JSON `null` when undefined (never `NaN`, `"NaN"`, `Infinity`, or `"Infinity"`).
+- `plannedRisk` exposes the stored non-negative `trades.planned_risk` amount in `trading_accounts.currency` with 4 decimal places. It is nullable for both `OPEN` and `CLOSED` trades: an unset risk returns JSON `null`, while an explicitly recorded zero risk returns `"0.0000"`.
 
 | Field Category | JSON Type | Scale | Rounding |
 |----------------|-----------|-------|----------|
-| Balances, Net/Gross P&L, Fees, Swap Fees, Expectancy, Drawdown Amount, Gross Profit/Loss, Average Win/Loss | `string` | `4` (matches `NUMERIC(19,4)`) | `HALF_UP` (for derived averages/expectancy) |
+| Balances, Net/Gross P&L, Fees, Swap Fees, Planned Risk (`plannedRisk`), Expectancy, Drawdown Amount, Gross Profit/Loss, Average Win/Loss | `string` | `4` (matches `NUMERIC(19,4)`) | `HALF_UP` (for derived averages/expectancy) |
 | Prices (`entryPrice`, `exitPrice`), `quantity` | `string` | `8` (matches `NUMERIC(19,8)`) | Exact stored value |
 | `rMultiple` | `string` | `4` (matches `NUMERIC(10,4)`) | Exact stored value |
 | Percentages & Ratios (`winRate`, `winPercent`, `lossPercent`, `breakEvenPercent`, `returnPercent`, `maxDrawdownPercent`, `riskRewardRatio`, `profitFactor`) | `string` | `2` | `HALF_UP` |
@@ -392,6 +393,7 @@ Returns all accounts belonging to the authenticated user, ordered by `archived A
       "quantity": "50.00000000",
       "fees": "2.5000",
       "swapFee": "0.0000",
+      "plannedRisk": "100.0000",
       "netPnl": "222.5000",
       "rMultiple": "2.2250",
       "openedAt": "2026-12-27T14:35:00Z",
@@ -411,6 +413,7 @@ Returns all accounts belonging to the authenticated user, ordered by `archived A
       "quantity": "100000.00000000",
       "fees": "7.5000",
       "swapFee": "-1.2500",
+      "plannedRisk": null,
       "netPnl": null,
       "rMultiple": null,
       "openedAt": "2026-12-28T09:00:00Z",

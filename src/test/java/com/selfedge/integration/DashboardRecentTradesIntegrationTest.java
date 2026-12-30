@@ -140,9 +140,9 @@ class DashboardRecentTradesIntegrationTest {
 
         // Trade in another account of same user and another user -> must NEVER appear
         saveOpenTrade(user, secondAccount, null, "OTHER_ACC", AssetClass.STOCK, TradeSide.BUY,
-                "50.00", "1", "0.00", "0.00", "2026-12-28T20:00:00Z");
+                "50.00", "1", "0.00", "0.00", null, "2026-12-28T20:00:00Z");
         saveOpenTrade(otherUser, otherAccount, null, "LEAK", AssetClass.STOCK, TradeSide.BUY,
-                "50.00", "1", "0.00", "0.00", "2026-12-28T21:00:00Z");
+                "50.00", "1", "0.00", "0.00", null, "2026-12-28T21:00:00Z");
 
         // Latest 5 trades for account (including tie on openedAt, OPEN & CLOSED, nullable strategy):
         // Oldest of the 5: CLOSED with strategy s1; gross = (195-190.5)*50 = 225, net = 225 - 2.5 - 1 = 221.5000, R = 2.2150
@@ -160,9 +160,9 @@ class DashboardRecentTradesIntegrationTest {
         Trade t2 = saveClosedTrade(user, account, s4, "TSLA", AssetClass.OPTIONS, TradeSide.BUY,
                 "5.25", "7.50", "2", "1.30", "0.00", "1.50",
                 "2026-12-27T14:00:00Z", "2026-12-27T15:00:00Z");
-        // Newest: OPEN with null strategy, null exitPrice, null netPnl, null rMultiple, null closedAt, negative swapFee
+        // Newest: OPEN with null strategy, null exitPrice, null plannedRisk, null netPnl, null rMultiple, null closedAt, negative swapFee
         Trade t1 = saveOpenTrade(user, account, null, "EUR/USD", AssetClass.FOREX, TradeSide.SELL,
-                "1.08451234", "100000", "7.50", "-1.25", "2026-12-28T09:00:00Z");
+                "1.08451234", "100000", "7.50", "-1.25", null, "2026-12-28T09:00:00Z");
 
         List<UUID> expectedTies = List.of(tieA.getId(), tieB.getId()).stream()
                 .sorted(Comparator.comparing(UUID::toString).reversed())
@@ -219,6 +219,7 @@ class DashboardRecentTradesIntegrationTest {
         assertEquals("7.5000", newest.get("fees").asString());
         assertEquals("-1.2500", newest.get("swapFee").asString());
         assertTrue(newest.get("swapFee").isString());
+        assertTrue(newest.has("plannedRisk") && newest.get("plannedRisk").isNull());
         assertTrue(newest.has("netPnl") && newest.get("netPnl").isNull());
         assertTrue(newest.has("rMultiple") && newest.get("rMultiple").isNull());
         assertEquals("2026-12-28T09:00:00Z", newest.get("openedAt").asString());
@@ -227,6 +228,19 @@ class DashboardRecentTradesIntegrationTest {
         assertFalse(newest.has("direction"));
         assertFalse(newest.has("user"));
         assertFalse(newest.has("userId"));
+
+        // Verify CLOSED trade with null plannedRisk explicitly serializes null
+        JsonNode closedNullRisk = null;
+        for (int i = 0; i < trades.size(); i++) {
+            if (tieA.getId().toString().equals(trades.get(i).get("id").asString())) {
+                closedNullRisk = trades.get(i);
+                break;
+            }
+        }
+        assertTrue(closedNullRisk != null);
+        assertEquals("CLOSED", closedNullRisk.get("status").asString());
+        assertTrue(closedNullRisk.has("plannedRisk") && closedNullRisk.get("plannedRisk").isNull());
+        assertTrue(closedNullRisk.has("rMultiple") && closedNullRisk.get("rMultiple").isNull());
 
         // Verify oldest of the 5 (CLOSED with strategy details and exact decimal string scales)
         JsonNode fifth = trades.get(4);
@@ -241,6 +255,8 @@ class DashboardRecentTradesIntegrationTest {
         assertEquals("50.00000000", fifth.get("quantity").asString());
         assertEquals("2.5000", fifth.get("fees").asString());
         assertEquals("1.0000", fifth.get("swapFee").asString());
+        assertEquals("100.0000", fifth.get("plannedRisk").asString());
+        assertTrue(fifth.get("plannedRisk").isString());
         assertEquals("221.5000", fifth.get("netPnl").asString());
         assertEquals("2.2150", fifth.get("rMultiple").asString());
         assertEquals("2026-12-20T14:35:00Z", fifth.get("openedAt").asString());
@@ -257,9 +273,9 @@ class DashboardRecentTradesIntegrationTest {
                 user, "Two Trades", null, TradingAccountType.LIVE, "EUR", new BigDecimal("10000.0000")
         ));
         saveOpenTrade(user, twoAcc, null, "BTC", AssetClass.CRYPTO, TradeSide.BUY,
-                "95000.00", "0.1", "5.00", "0.00", "2026-12-28T08:00:00Z");
+                "95000.00", "0.1", "5.00", "0.00", "125.4567", "2026-12-28T08:00:00Z");
         saveClosedTrade(user, twoAcc, null, "ETH", AssetClass.CRYPTO, TradeSide.BUY,
-                "3000.00", "3100.00", "1", "2.00", "0.00", null,
+                "3000.00", "3100.00", "1", "2.00", "0.00", "0",
                 "2026-12-27T08:00:00Z", "2026-12-27T10:00:00Z");
 
         String token = jwtService.generateAccessToken(user);
@@ -273,14 +289,34 @@ class DashboardRecentTradesIntegrationTest {
                 .andExpect(jsonPath("$.trades").isArray())
                 .andExpect(jsonPath("$.trades.length()").value(0));
 
-        mockMvc.perform(get(ENDPOINT)
+        MvcResult twoTradesResult = mockMvc.perform(get(ENDPOINT)
                         .param("accountId", twoAcc.getId().toString())
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.currency").value("EUR"))
                 .andExpect(jsonPath("$.trades.length()").value(2))
                 .andExpect(jsonPath("$.trades[0].instrument").value("BTC"))
-                .andExpect(jsonPath("$.trades[1].instrument").value("ETH"));
+                .andExpect(jsonPath("$.trades[1].instrument").value("ETH"))
+                .andReturn();
+
+        JsonNode twoTrades = objectMapper.readTree(twoTradesResult.getResponse().getContentAsString()).get("trades");
+        // OPEN trade with non-null fractional plannedRisk keeps closing fields null
+        JsonNode btc = twoTrades.get(0);
+        assertEquals("OPEN", btc.get("status").asString());
+        assertTrue(btc.get("plannedRisk").isString());
+        assertEquals("125.4567", btc.get("plannedRisk").asString());
+        assertTrue(btc.has("exitPrice") && btc.get("exitPrice").isNull());
+        assertTrue(btc.has("netPnl") && btc.get("netPnl").isNull());
+        assertTrue(btc.has("rMultiple") && btc.get("rMultiple").isNull());
+        assertTrue(btc.has("closedAt") && btc.get("closedAt").isNull());
+
+        // CLOSED trade with zero plannedRisk serializes "0.0000" as a JSON string (not null or numeric 0)
+        JsonNode eth = twoTrades.get(1);
+        assertEquals("CLOSED", eth.get("status").asString());
+        assertTrue(eth.has("plannedRisk") && !eth.get("plannedRisk").isNull());
+        assertTrue(eth.get("plannedRisk").isString());
+        assertEquals("0.0000", eth.get("plannedRisk").asString());
+        assertTrue(eth.has("rMultiple") && eth.get("rMultiple").isNull());
     }
 
     @Test
@@ -294,7 +330,7 @@ class DashboardRecentTradesIntegrationTest {
         archivedA.archive();
         tradingAccountRepository.saveAndFlush(archivedA);
         saveOpenTrade(userA, archivedA, null, "ES", AssetClass.FUTURES, TradeSide.BUY,
-                "5800.00", "1", "4.50", "0.00", "2026-10-01T14:00:00Z");
+                "5800.00", "1", "4.50", "0.00", null, "2026-10-01T14:00:00Z");
 
         String tokenA = jwtService.generateAccessToken(userA);
         String tokenB = jwtService.generateAccessToken(userB);
@@ -394,12 +430,14 @@ class DashboardRecentTradesIntegrationTest {
             String quantity,
             String fees,
             String swapFee,
+            String plannedRisk,
             String openedAt
     ) {
         return tradeRepository.saveAndFlush(new Trade(
                 user, account, strategy, nextTradeNumber(account.getId()), instrument, assetClass, side,
                 new BigDecimal(entryPrice), new BigDecimal(quantity),
-                null, null, new BigDecimal(fees), new BigDecimal(swapFee), null,
+                null, null, new BigDecimal(fees), new BigDecimal(swapFee),
+                plannedRisk != null ? new BigDecimal(plannedRisk) : null,
                 Instant.parse(openedAt), null
         ));
     }

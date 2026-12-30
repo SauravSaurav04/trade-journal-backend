@@ -642,6 +642,7 @@ paths:
                     quantity: "50.00000000"
                     fees: "2.5000"
                     swapFee: "0.0000"
+                    plannedRisk: "100.0000"
                     netPnl: "222.5000"
                     rMultiple: "2.2250"
                     openedAt: "2026-12-27T14:35:00Z"
@@ -659,6 +660,7 @@ paths:
                     quantity: "100000.00000000"
                     fees: "7.5000"
                     swapFee: "-1.2500"
+                    plannedRisk: null
                     netPnl: null
                     rMultiple: null
                     openedAt: "2026-12-28T09:00:00Z"
@@ -1475,6 +1477,7 @@ components:
         - quantity
         - fees
         - swapFee
+        - plannedRisk
         - netPnl
         - rMultiple
         - openedAt
@@ -1523,6 +1526,13 @@ components:
         swapFee:
           $ref: "#/components/schemas/DecimalScale4"
           description: Swap adjustment in account currency. Positive values represent a charge; negative values represent a credit.
+        plannedRisk:
+          type:
+            - string
+            - "null"
+          pattern: ^\d+\.\d{4}$
+          description: Stored non-negative planned risk amount from trades.planned_risk, expressed in trading account currency. Nullable for both OPEN and CLOSED trades; zero is serialized as "0.0000" rather than null.
+          example: "100.0000"
         netPnl:
           type:
             - string
