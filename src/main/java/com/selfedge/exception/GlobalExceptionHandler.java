@@ -3,6 +3,7 @@ package com.selfedge.exception;
 import com.selfedge.dto.common.ApiError;
 import com.selfedge.dto.common.ValidationError;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -17,11 +18,18 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
+import com.selfedge.storage.ScreenshotStorageException;
 
+import java.io.IOException;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -174,6 +182,70 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
     }
 
+    @ExceptionHandler(PayloadTooLargeException.class)
+    public ResponseEntity<ApiError> handlePayloadTooLarge(
+            PayloadTooLargeException ex,
+            HttpServletRequest request
+    ) {
+        HttpStatus status = HttpStatus.valueOf(413);
+        ApiError body = ApiError.of(status, ex.getMessage(), request.getRequestURI());
+        return ResponseEntity.status(status).body(body);
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiError> handleMaxUploadSizeExceeded(
+            MaxUploadSizeExceededException ex,
+            HttpServletRequest request
+    ) {
+        HttpStatus status = HttpStatus.valueOf(413);
+        ApiError body = ApiError.of(
+                status,
+                "Screenshot exceeds the maximum allowed size of 10 MB.",
+                request.getRequestURI()
+        );
+        return ResponseEntity.status(status).body(body);
+    }
+
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    public ResponseEntity<ApiError> handleMissingServletRequestPart(
+            MissingServletRequestPartException ex,
+            HttpServletRequest request
+    ) {
+        ApiError body = ApiError.of(
+                HttpStatus.BAD_REQUEST,
+                "Required upload part '" + ex.getRequestPartName() + "' is missing.",
+                request.getRequestURI()
+        );
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
+    }
+
+    @ExceptionHandler(MultipartException.class)
+    public ResponseEntity<ApiError> handleMultipartException(
+            MultipartException ex,
+            HttpServletRequest request
+    ) {
+        ApiError body = ApiError.of(
+                HttpStatus.BAD_REQUEST,
+                "Invalid multipart file upload request.",
+                request.getRequestURI()
+        );
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
+    }
+
+    @ExceptionHandler(ScreenshotStorageException.class)
+    public ResponseEntity<ApiError> handleScreenshotStorageException(
+            ScreenshotStorageException ex,
+            HttpServletRequest request
+    ) {
+        log.error("Screenshot storage error on {}", request.getRequestURI(), ex);
+        ApiError body = ApiError.of(
+                HttpStatus.INTERNAL_SERVER_ERROR,
+                "Unable to access screenshot storage right now. Please try again later.",
+                request.getRequestURI()
+        );
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
+    }
+
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<ApiError> handleResourceNotFound(
             ResourceNotFoundException ex,
@@ -209,11 +281,28 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED).body(body);
     }
 
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleAsyncRequestNotUsable(
+            AsyncRequestNotUsableException ex,
+            HttpServletRequest request
+    ) {
+        log.debug("Client disconnected while writing response on {}: {}", request.getRequestURI(), ex.getMessage());
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> handleUnexpectedException(
             Exception ex,
-            HttpServletRequest request
+            HttpServletRequest request,
+            HttpServletResponse response
     ) {
+        if (isClientDisconnect(ex)) {
+            log.debug("Client disconnected during request on {}: {}", request.getRequestURI(), ex.getMessage());
+            return null;
+        }
+        if (response != null && response.isCommitted()) {
+            log.error("Unhandled exception after response was committed on {}", request.getRequestURI(), ex);
+            return null;
+        }
         log.error("Unhandled exception on {}", request.getRequestURI(), ex);
         ApiError body = ApiError.of(
                 HttpStatus.INTERNAL_SERVER_ERROR,
@@ -221,6 +310,30 @@ public class GlobalExceptionHandler {
                 request.getRequestURI()
         );
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
+    }
+
+    static boolean isClientDisconnect(Throwable throwable) {
+        Throwable current = throwable;
+        int depth = 0;
+        while (current != null && depth < 16) {
+            String className = current.getClass().getName();
+            if ("org.springframework.web.context.request.async.AsyncRequestNotUsableException".equals(className)
+                    || "org.apache.catalina.connector.ClientAbortException".equals(className)) {
+                return true;
+            }
+            if (current instanceof IOException && current.getMessage() != null) {
+                String msg = current.getMessage().toLowerCase(Locale.ROOT);
+                if (msg.contains("broken pipe")
+                        || msg.contains("connection reset")
+                        || msg.contains("connection abort")
+                        || msg.contains("aborted by the software")) {
+                    return true;
+                }
+            }
+            current = current.getCause();
+            depth++;
+        }
+        return false;
     }
 
     private String resolveMessage(FieldError error) {

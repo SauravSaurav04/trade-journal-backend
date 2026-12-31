@@ -41,3 +41,7 @@ out/
 .env.*
 !.env.example
 application-local.yaml
+
+### Local Uploaded Media Storage ###
+/data/
+/storage/
