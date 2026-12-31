@@ -139,7 +139,7 @@ class TradeUpdateIntegrationTest {
 
         String token = bearerToken(user);
 
-        // Update subset of fields, explicitly clear stopLoss & notes, omit takeProfit & instrument
+        // Update subset of fields, explicitly clear stopLoss, notes & strategyId, attempt to tamper tradeNumber
         mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
                         .header(HttpHeaders.AUTHORIZATION, token)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -150,16 +150,15 @@ class TradeUpdateIntegrationTest {
                                   "stopLoss": null,
                                   "notes": null,
                                   "tradeNumber": 999,
-                                  "accountId": "%s",
                                   "strategyId": null
                                 }
-                                """.formatted(UUID.randomUUID())))
+                                """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("OPEN"))
                 .andExpect(jsonPath("$.tradeNumber").value(5))
                 .andExpect(jsonPath("$.accountId").value(account.getId().toString()))
-                .andExpect(jsonPath("$.strategyId").value(strategy.getId().toString()))
-                .andExpect(jsonPath("$.strategyName").value("Breakout"))
+                .andExpect(jsonPath("$.strategyId").doesNotExist())
+                .andExpect(jsonPath("$.strategyName").doesNotExist())
                 .andExpect(jsonPath("$.instrument").value("EURUSD"))
                 .andExpect(jsonPath("$.entryPrice").value("1.06200000"))
                 .andExpect(jsonPath("$.takeProfit").value("1.07500000"))
@@ -224,8 +223,8 @@ class TradeUpdateIntegrationTest {
     }
 
     @Test
-    void editClosedTradeRecalculatesPnlRMultipleAndUpdatesDashboardSummary() throws Exception {
-        User user = createUser("recalc");
+    void editClosedTradePreservesOmittedRealizedMetricsAndPersistsManualValuesVerbatim() throws Exception {
+        User user = createUser("manual-pnl");
         TradingAccount account = createAccount(user, "Active", "USD", false);
 
         Trade closed = createClosedTrade(
@@ -239,9 +238,7 @@ class TradeUpdateIntegrationTest {
 
         String token = bearerToken(user);
 
-        // Flip side to SELL, change exitPrice, positive swapFee charge, and set plannedRisk = 0 (rMultiple -> null)
-        // SELL: (1.0600 - 1.0550) * 1000 = 5.0000
-        // net = 5.0000 - 1.0000 - 0.7500 = 3.2500
+        // Editing unrelated fields (side, exitPrice, swapFee, notes, plannedRisk) MUST NOT overwrite existing P&L / R
         mockMvc.perform(patch(BASE_ENDPOINT + "/" + closed.getId())
                         .header(HttpHeaders.AUTHORIZATION, token)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -250,24 +247,286 @@ class TradeUpdateIntegrationTest {
                                   "side": "SELL",
                                   "exitPrice": "1.0550",
                                   "swapFee": "0.7500",
-                                  "plannedRisk": "0.0000"
+                                  "plannedRisk": "0.0000",
+                                  "notes": "Updated note only"
                                 }
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.side").value("SELL"))
-                .andExpect(jsonPath("$.grossPnl").value("5.0000"))
-                .andExpect(jsonPath("$.netPnl").value("3.2500"))
-                .andExpect(jsonPath("$.plannedRisk").value("0.0000"))
-                .andExpect(jsonPath("$.rMultiple").doesNotExist());
+                .andExpect(jsonPath("$.notes").value("Updated note only"))
+                .andExpect(jsonPath("$.grossPnl").value("10.0000"))
+                .andExpect(jsonPath("$.netPnl").value("9.0000"))
+                .andExpect(jsonPath("$.rMultiple").value("0.9000"))
+                .andExpect(jsonPath("$.plannedRisk").value("0.0000"));
 
-        // Dashboard summary immediately reflects recalculated netPnl (3.2500)
+        // Explicitly supply manual grossPnl, netPnl (intentionally != gross - fees - swap), and rMultiple
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + closed.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "grossPnl": "42.1250",
+                                  "netPnl": "38.5000",
+                                  "rMultiple": "2.7500"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.grossPnl").value("42.1250"))
+                .andExpect(jsonPath("$.netPnl").value("38.5000"))
+                .andExpect(jsonPath("$.rMultiple").value("2.7500"));
+
+        // Editing notes again still preserves the manually entered values verbatim
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + closed.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"notes\":\"Second edit\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.grossPnl").value("42.1250"))
+                .andExpect(jsonPath("$.netPnl").value("38.5000"))
+                .andExpect(jsonPath("$.rMultiple").value("2.7500"));
+
+        // Dashboard summary immediately reflects manually persisted netPnl (38.5000)
         mockMvc.perform(get("/api/v1/dashboard/summary")
                         .header(HttpHeaders.AUTHORIZATION, token)
                         .param("accountId", account.getId().toString())
                         .param("dateRange", "ALL_TIME"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.netPnl").value("3.2500"))
+                .andExpect(jsonPath("$.netPnl").value("38.5000"))
+                .andExpect(jsonPath("$.grossPnl").value("42.1250"))
                 .andExpect(jsonPath("$.totalSwapFees").value("0.7500"));
+
+        // Explicit null clears rMultiple on CLOSED trade
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + closed.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"rMultiple\":null}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rMultiple").doesNotExist())
+                .andExpect(jsonPath("$.grossPnl").value("42.1250"))
+                .andExpect(jsonPath("$.netPnl").value("38.5000"));
+    }
+
+    @Test
+    void accountTransferSupportsSameCurrencyAndBlocksCrossCurrencyArchivedOtherUserAndDuplicateNumber() throws Exception {
+        User owner = createUser("xfer-owner");
+        User other = createUser("xfer-other");
+        TradingAccount usdSource = createAccount(owner, "USD Source", "USD", false);
+        TradingAccount usdTarget = createAccount(owner, "USD Target", "USD", false);
+        TradingAccount usdArchived = createAccount(owner, "USD Archived", "USD", true);
+        TradingAccount eurTarget = createAccount(owner, "EUR Target", "EUR", false);
+        TradingAccount otherUsd = createAccount(other, "Other USD", "USD", false);
+
+        Trade trade = createClosedTrade(
+                owner, usdSource, null, 7L, "EURUSD", AssetClass.FOREX, TradeSide.BUY,
+                "1.0600", "1.0700", "1000", "1.00", "0.00", "10.00",
+                Instant.parse("2026-12-10T10:00:00Z"),
+                Instant.parse("2026-12-10T12:00:00Z"),
+                "Move me"
+        );
+        String token = bearerToken(owner);
+
+        // Null accountId -> 400
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":null}"))
+                .andExpect(status().isBadRequest());
+
+        // Another user's account -> 404
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":\"%s\"}".formatted(otherUsd.getId())))
+                .andExpect(status().isNotFound());
+
+        // Archived target account -> 409
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":\"%s\"}".formatted(usdArchived.getId())))
+                .andExpect(status().isConflict());
+
+        // Cross-currency transfer USD -> EUR -> 409
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":\"%s\"}".formatted(eurTarget.getId())))
+                .andExpect(status().isConflict());
+
+        // Duplicate trade number on destination -> 409 (tradeNumber unchanged)
+        Trade blocking = createOpenTrade(
+                owner, usdTarget, null, 7L, "GBPUSD", AssetClass.FOREX, TradeSide.BUY,
+                "1.2500", "100", null, null, "0.00", "0.00", "5.00",
+                Instant.parse("2026-12-09T10:00:00Z"), "Existing #7"
+        );
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":\"%s\"}".formatted(usdTarget.getId())))
+                .andExpect(status().isConflict());
+
+        // Remove duplicate trade and verify successful same-currency transfer preserves tradeNumber = 7
+        tradeRepository.delete(blocking);
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":\"%s\"}".formatted(usdTarget.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accountId").value(usdTarget.getId().toString()))
+                .andExpect(jsonPath("$.accountName").value("USD Target"))
+                .andExpect(jsonPath("$.currency").value("USD"))
+                .andExpect(jsonPath("$.tradeNumber").value(7));
+    }
+
+    @Test
+    void strategyAssignmentClearingAndOwnershipValidation() throws Exception {
+        User owner = createUser("strat-owner");
+        User other = createUser("strat-other");
+        TradingAccount account = createAccount(owner, "Active", "USD", false);
+        Strategy ownedStrategy = strategyRepository.save(new Strategy(owner, "Breakout", "Owned"));
+        Strategy otherStrategy = strategyRepository.save(new Strategy(other, "Secret", "Other"));
+
+        Trade trade = createOpenTrade(
+                owner, account, null, 1L, "EURUSD", AssetClass.FOREX, TradeSide.BUY,
+                "1.0600", "100", null, null, "0.50", "0.00", "10.00",
+                Instant.parse("2026-12-10T10:00:00Z"), null
+        );
+        String token = bearerToken(owner);
+
+        // Assign another user's strategy -> 404
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"strategyId\":\"%s\"}".formatted(otherStrategy.getId())))
+                .andExpect(status().isNotFound());
+
+        // Assign owned strategy -> 200
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"strategyId\":\"%s\"}".formatted(ownedStrategy.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.strategyId").value(ownedStrategy.getId().toString()))
+                .andExpect(jsonPath("$.strategyName").value("Breakout"));
+
+        // Clear strategy with explicit null -> 200
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"strategyId\":null}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.strategyId").doesNotExist())
+                .andExpect(jsonPath("$.strategyName").doesNotExist());
+    }
+
+    @Test
+    void closeOpenTradeWithExplicitManualMetricsPersistsVerbatim() throws Exception {
+        User user = createUser("close-manual");
+        TradingAccount account = createAccount(user, "Active", "USD", false);
+
+        Trade trade = createOpenTrade(
+                user, account, null, 1L, "XAUUSD", AssetClass.COMMODITY, TradeSide.BUY,
+                "2000.00", "2.00", "1990.00", "2020.00", "1.50", "-0.50", "20.00",
+                Instant.parse("2026-12-10T10:00:00Z"), "Gold long"
+        );
+        String token = bearerToken(user);
+
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "status": "CLOSED",
+                                  "exitPrice": "2015.00",
+                                  "closedAt": "2026-12-11T12:00:00Z",
+                                  "grossPnl": "50.0000",
+                                  "netPnl": "48.2500",
+                                  "rMultiple": "2.4125"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CLOSED"))
+                .andExpect(jsonPath("$.grossPnl").value("50.0000"))
+                .andExpect(jsonPath("$.netPnl").value("48.2500"))
+                .andExpect(jsonPath("$.rMultiple").value("2.4125"));
+    }
+
+    @Test
+    void manualPnlAndRMultipleValidationRejectsOpenValuesNullsAndExcessScale() throws Exception {
+        User user = createUser("pnl-validation");
+        TradingAccount account = createAccount(user, "Active", "USD", false);
+
+        Trade openTrade = createOpenTrade(
+                user, account, null, 1L, "EURUSD", AssetClass.FOREX, TradeSide.BUY,
+                "1.0600", "100", null, null, "0.50", "0.00", "10.00",
+                Instant.parse("2026-12-10T10:00:00Z"), null
+        );
+        Trade closedTrade = createClosedTrade(
+                user, account, null, 2L, "GBPUSD", AssetClass.FOREX, TradeSide.BUY,
+                "1.2500", "1.2600", "1000", "1.00", "0.00", "10.00",
+                Instant.parse("2026-12-10T10:00:00Z"),
+                Instant.parse("2026-12-10T12:00:00Z"),
+                null
+        );
+        String token = bearerToken(user);
+
+        // OPEN trade rejects non-null realized metrics
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + openTrade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"grossPnl\":\"10.0000\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + openTrade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"netPnl\":\"9.0000\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + openTrade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"rMultiple\":\"1.5000\"}"))
+                .andExpect(status().isBadRequest());
+
+        // CLOSED trade rejects null grossPnl / netPnl
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + closedTrade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"grossPnl\":null}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + closedTrade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"netPnl\":null}"))
+                .andExpect(status().isBadRequest());
+
+        // Scale > 4 rejected
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + closedTrade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"grossPnl\":\"1.12345\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + closedTrade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"netPnl\":\"1.12345\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + closedTrade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"rMultiple\":\"1.12345\"}"))
+                .andExpect(status().isBadRequest());
+
+        // Overflow NUMERIC(19,4) / NUMERIC(10,4) rejected
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + closedTrade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"grossPnl\":\"1000000000000000.0000\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + closedTrade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"rMultiple\":\"1000000.0000\"}"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

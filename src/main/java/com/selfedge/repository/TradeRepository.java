@@ -19,6 +19,8 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
 
     Optional<Trade> findByIdAndUserId(UUID id, UUID userId);
 
+    boolean existsByAccountIdAndTradeNumberAndIdNot(UUID accountId, Long tradeNumber, UUID id);
+
     @EntityGraph(attributePaths = {"account", "strategy"})
     @Query("""
             SELECT t FROM Trade t

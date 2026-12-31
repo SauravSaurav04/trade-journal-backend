@@ -61,7 +61,7 @@ public class Trade {
     private User user;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "account_id", nullable = false, updatable = false)
+    @JoinColumn(name = "account_id", nullable = false)
     private TradingAccount account;
 
     @ManyToOne(fetch = FetchType.LAZY)
@@ -351,11 +351,18 @@ public class Trade {
 
     /**
      * Updates editable fields of this trade while preserving database constraints, immutable
-     * identity fields ({@code id}, {@code user}, {@code account}, {@code tradeNumber},
-     * {@code strategy}), and the strict one-way lifecycle ({@code OPEN -> CLOSED}).
+     * identity fields ({@code id}, {@code user}, {@code tradeNumber}), and the strict one-way
+     * lifecycle ({@code OPEN -> CLOSED}).
      *
-     * <p>When {@code targetStatus == CLOSED}, realized {@code grossPnl}, {@code netPnl}, and
-     * {@code rMultiple} are recalculated server-side using {@link BigDecimal} arithmetic.
+     * <p>Manual P&amp;L / R Multiple semantics for {@code CLOSED} trades:
+     * <ul>
+     *   <li>If {@code status} is already {@code CLOSED}, omitted realized metrics preserve their
+     *       existing persisted values (never silently overwritten).</li>
+     *   <li>If transitioning {@code OPEN -> CLOSED}, omitted realized metrics are initialized using
+     *       {@link #calculateRealizedMetrics}.</li>
+     *   <li>Explicitly supplied {@code grossPnl}, {@code netPnl}, or {@code rMultiple} values are
+     *       validated and persisted verbatim.</li>
+     * </ul>
      */
     public void updateDetails(
             String instrument,
@@ -372,7 +379,13 @@ public class Trade {
             BigDecimal plannedRisk,
             Instant openedAt,
             Instant closedAt,
-            String notes
+            String notes,
+            boolean grossPnlSpecified,
+            BigDecimal requestedGrossPnl,
+            boolean netPnlSpecified,
+            BigDecimal requestedNetPnl,
+            boolean rMultipleSpecified,
+            BigDecimal requestedRMultiple
     ) {
         if (targetStatus == null) {
             throw new IllegalArgumentException("status must not be null.");
@@ -439,6 +452,15 @@ public class Trade {
             if (closedAt != null) {
                 throw new IllegalArgumentException("closedAt must be null for OPEN trades.");
             }
+            if (grossPnlSpecified && requestedGrossPnl != null) {
+                throw new IllegalArgumentException("grossPnl must be null for OPEN trades.");
+            }
+            if (netPnlSpecified && requestedNetPnl != null) {
+                throw new IllegalArgumentException("netPnl must be null for OPEN trades.");
+            }
+            if (rMultipleSpecified && requestedRMultiple != null) {
+                throw new IllegalArgumentException("rMultiple must be null for OPEN trades.");
+            }
             this.instrument = trimmedInstrument;
             this.assetClass = assetClass;
             this.side = side;
@@ -470,15 +492,62 @@ public class Trade {
             throw new IllegalArgumentException("closedAt must not be earlier than openedAt.");
         }
 
-        RealizedMetrics metrics = calculateRealizedMetrics(
-                side,
-                normalizedEntryPrice,
-                normalizedExitPrice,
-                normalizedQuantity,
-                normalizedFees,
-                normalizedSwapFee,
-                normalizedPlannedRisk
-        );
+        boolean wasOpen = this.status == TradeStatus.OPEN;
+        RealizedMetrics defaultMetrics = wasOpen
+                && (!grossPnlSpecified || !netPnlSpecified || !rMultipleSpecified)
+                ? calculateRealizedMetrics(
+                        side,
+                        normalizedEntryPrice,
+                        normalizedExitPrice,
+                        normalizedQuantity,
+                        normalizedFees,
+                        normalizedSwapFee,
+                        normalizedPlannedRisk
+                )
+                : null;
+
+        BigDecimal nextGrossPnl;
+        if (grossPnlSpecified) {
+            if (requestedGrossPnl == null) {
+                throw new IllegalArgumentException("grossPnl must not be null for CLOSED trades.");
+            }
+            requireMaxScale(requestedGrossPnl, MONEY_SCALE, "grossPnl");
+            nextGrossPnl = normalizeScale(requestedGrossPnl, MONEY_SCALE);
+            requireWithinRange(nextGrossPnl, MAX_MONEY_ABS, "grossPnl", "NUMERIC(19,4)");
+        } else if (wasOpen) {
+            nextGrossPnl = defaultMetrics.grossPnl();
+        } else {
+            nextGrossPnl = this.grossPnl;
+        }
+
+        BigDecimal nextNetPnl;
+        if (netPnlSpecified) {
+            if (requestedNetPnl == null) {
+                throw new IllegalArgumentException("netPnl must not be null for CLOSED trades.");
+            }
+            requireMaxScale(requestedNetPnl, MONEY_SCALE, "netPnl");
+            nextNetPnl = normalizeScale(requestedNetPnl, MONEY_SCALE);
+            requireWithinRange(nextNetPnl, MAX_MONEY_ABS, "netPnl", "NUMERIC(19,4)");
+        } else if (wasOpen) {
+            nextNetPnl = defaultMetrics.netPnl();
+        } else {
+            nextNetPnl = this.netPnl;
+        }
+
+        BigDecimal nextRMultiple;
+        if (rMultipleSpecified) {
+            if (requestedRMultiple == null) {
+                nextRMultiple = null;
+            } else {
+                requireMaxScale(requestedRMultiple, R_MULTIPLE_SCALE, "rMultiple");
+                nextRMultiple = normalizeScale(requestedRMultiple, R_MULTIPLE_SCALE);
+                requireWithinRange(nextRMultiple, MAX_R_MULTIPLE_ABS, "rMultiple", "NUMERIC(10,4)");
+            }
+        } else if (wasOpen) {
+            nextRMultiple = defaultMetrics.rMultiple();
+        } else {
+            nextRMultiple = this.rMultiple;
+        }
 
         this.instrument = trimmedInstrument;
         this.assetClass = assetClass;
@@ -492,12 +561,44 @@ public class Trade {
         this.fees = normalizedFees;
         this.swapFee = normalizedSwapFee;
         this.plannedRisk = normalizedPlannedRisk;
-        this.grossPnl = metrics.grossPnl();
-        this.netPnl = metrics.netPnl();
-        this.rMultiple = metrics.rMultiple();
+        this.grossPnl = nextGrossPnl;
+        this.netPnl = nextNetPnl;
+        this.rMultiple = nextRMultiple;
         this.openedAt = openedAt;
         this.closedAt = closedAt;
         this.notes = notes;
+    }
+
+    private static void requireMaxScale(BigDecimal value, int maxScale, String fieldName) {
+        if (value.stripTrailingZeros().scale() > maxScale) {
+            throw new IllegalArgumentException(
+                    fieldName + " must have at most " + maxScale + " decimal places."
+            );
+        }
+    }
+
+    /**
+     * Moves this trade to another active trading account owned by the same user with the exact
+     * same currency, without modifying {@code tradeNumber}.
+     */
+    public void transferAccount(TradingAccount targetAccount) {
+        if (targetAccount == null) {
+            throw new IllegalArgumentException("accountId must not be null.");
+        }
+        validateOwnership(this.user, targetAccount.getUser(), "Trading account");
+        if (targetAccount.isArchived()) {
+            throw new IllegalStateException("Cannot move a trade to an archived trading account.");
+        }
+        if (!this.account.getCurrency().equals(targetAccount.getCurrency())) {
+            throw new IllegalStateException(
+                    "Cross-currency account transfers are not allowed ("
+                            + this.account.getCurrency()
+                            + " to "
+                            + targetAccount.getCurrency()
+                            + ")."
+            );
+        }
+        this.account = targetAccount;
     }
 
     private static RealizedMetrics calculateRealizedMetrics(

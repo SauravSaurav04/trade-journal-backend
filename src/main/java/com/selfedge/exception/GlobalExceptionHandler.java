@@ -89,6 +89,14 @@ public class GlobalExceptionHandler {
             );
             return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
         }
+        if (message != null && message.toLowerCase().contains("uk_trades_account_trade_number")) {
+            ApiError body = ApiError.of(
+                    HttpStatus.CONFLICT,
+                    "The destination trading account already contains a trade with this trade number.",
+                    request.getRequestURI()
+            );
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
+        }
         log.error("Database integrity violation on {}", request.getRequestURI(), ex);
         ApiError body = ApiError.of(
                 HttpStatus.INTERNAL_SERVER_ERROR,

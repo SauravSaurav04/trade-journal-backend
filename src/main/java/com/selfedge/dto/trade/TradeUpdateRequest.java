@@ -9,17 +9,23 @@ import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.UUID;
 
 /**
  * Partial-update payload for {@code PATCH /api/v1/trades/{tradeId}}.
  *
  * <p>Uses explicit presence flags so omitted fields preserve their existing database values
- * while explicitly supplied {@code null} values clear nullable fields ({@code exitPrice},
- * {@code stopLoss}, {@code takeProfit}, {@code plannedRisk}, {@code closedAt}, {@code notes}).
- * Immutable fields ({@code tradeNumber}, {@code accountId}, {@code userId}) and out-of-scope
- * fields ({@code strategyId}) are intentionally omitted.
+ * while explicitly supplied {@code null} values clear nullable fields ({@code strategyId},
+ * {@code exitPrice}, {@code stopLoss}, {@code takeProfit}, {@code plannedRisk}, {@code rMultiple},
+ * {@code closedAt}, {@code notes}). Only {@code tradeNumber} (and {@code userId}) remain immutable.
  */
 public class TradeUpdateRequest {
+
+    private UUID accountId;
+    private boolean accountIdSpecified;
+
+    private UUID strategyId;
+    private boolean strategyIdSpecified;
 
     @Size(max = 32, message = "instrument must not exceed 32 characters.")
     private String instrument;
@@ -65,6 +71,15 @@ public class TradeUpdateRequest {
     private BigDecimal plannedRisk;
     private boolean plannedRiskSpecified;
 
+    private BigDecimal grossPnl;
+    private boolean grossPnlSpecified;
+
+    private BigDecimal netPnl;
+    private boolean netPnlSpecified;
+
+    private BigDecimal rMultiple;
+    private boolean rMultipleSpecified;
+
     private Instant openedAt;
     private boolean openedAtSpecified;
 
@@ -74,6 +89,32 @@ public class TradeUpdateRequest {
     @Size(max = 10000, message = "notes must not exceed 10000 characters.")
     private String notes;
     private boolean notesSpecified;
+
+    public UUID getAccountId() {
+        return accountId;
+    }
+
+    public void setAccountId(UUID accountId) {
+        this.accountId = accountId;
+        this.accountIdSpecified = true;
+    }
+
+    public boolean isAccountIdSpecified() {
+        return accountIdSpecified;
+    }
+
+    public UUID getStrategyId() {
+        return strategyId;
+    }
+
+    public void setStrategyId(UUID strategyId) {
+        this.strategyId = strategyId;
+        this.strategyIdSpecified = true;
+    }
+
+    public boolean isStrategyIdSpecified() {
+        return strategyIdSpecified;
+    }
 
     public String getInstrument() {
         return instrument;
@@ -229,6 +270,45 @@ public class TradeUpdateRequest {
 
     public boolean isPlannedRiskSpecified() {
         return plannedRiskSpecified;
+    }
+
+    public BigDecimal getGrossPnl() {
+        return grossPnl;
+    }
+
+    public void setGrossPnl(BigDecimal grossPnl) {
+        this.grossPnl = grossPnl;
+        this.grossPnlSpecified = true;
+    }
+
+    public boolean isGrossPnlSpecified() {
+        return grossPnlSpecified;
+    }
+
+    public BigDecimal getNetPnl() {
+        return netPnl;
+    }
+
+    public void setNetPnl(BigDecimal netPnl) {
+        this.netPnl = netPnl;
+        this.netPnlSpecified = true;
+    }
+
+    public boolean isNetPnlSpecified() {
+        return netPnlSpecified;
+    }
+
+    public BigDecimal getRMultiple() {
+        return rMultiple;
+    }
+
+    public void setRMultiple(BigDecimal rMultiple) {
+        this.rMultiple = rMultiple;
+        this.rMultipleSpecified = true;
+    }
+
+    public boolean isRMultipleSpecified() {
+        return rMultipleSpecified;
     }
 
     public Instant getOpenedAt() {

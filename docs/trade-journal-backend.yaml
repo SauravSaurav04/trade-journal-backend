@@ -18,6 +18,8 @@ tags:
     description: Authenticated user profile endpoints.
   - name: Trading Accounts
     description: Authenticated user's trading account listing for account selection.
+  - name: Strategies
+    description: Authenticated user's trading strategy listing for trade strategy assignment.
   - name: Dashboard
     description: Single-account dashboard analytics, P&L curve, trade outcomes, and recent trades.
   - name: Trades
@@ -354,6 +356,39 @@ paths:
                     archived: true
                     createdAt: "2026-06-15T09:00:00Z"
                     updatedAt: "2026-09-30T18:00:00Z"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/strategies:
+    get:
+      tags:
+        - Strategies
+      operationId: listStrategies
+      summary: List Strategies
+      description: >-
+        Returns all strategies (both active and archived) belonging to the authenticated user,
+        ordered alphabetically by name (name ASC). Read-only endpoint for trade strategy selection.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Strategies retrieved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StrategyListResponse"
+              example:
+                strategies:
+                  - id: 33333333-3333-3333-3333-333333333333
+                    name: London Breakout
+                    description: Opening range breakout during London session.
+                    archived: false
+                    createdAt: "2026-10-01T12:00:00Z"
+                    updatedAt: "2026-10-01T12:00:00Z"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
         "403":
@@ -1007,11 +1042,16 @@ paths:
       description: >-
         Partially updates an existing trade owned by the authenticated user. Omitted fields
         retain their existing values; explicitly supplied null values clear nullable fields
-        (exitPrice, stopLoss, takeProfit, plannedRisk, closedAt, notes). Immutable fields
-        (tradeNumber, accountId, userId) and strategy assignment are not modifiable.
+        (strategyId, exitPrice, stopLoss, takeProfit, plannedRisk, rMultiple, closedAt, notes).
+        Only tradeNumber (and userId) remain immutable. Supports same-currency transfer to another
+        non-archived account owned by the user (cross-currency, archived target, and duplicate
+        trade number return 409 Conflict; another user's account or strategy returns 404).
         Enforces strict one-way lifecycle (OPEN -> CLOSED; reopening CLOSED -> OPEN returns 409).
-        Editing trades in archived accounts returns 409 Conflict. Realized grossPnl, netPnl,
-        and rMultiple are recalculated server-side using BigDecimal arithmetic.
+        Editing trades in archived accounts returns 409 Conflict. For CLOSED trades, manually
+        supplied grossPnl, netPnl, and rMultiple values are validated (max 4 decimal places) and
+        persisted verbatim without silent overwrite; omitted values preserve existing persisted
+        values. On OPEN -> CLOSED transitions, omitted realized metrics are initialized server-side
+        using BigDecimal arithmetic. For OPEN trades, grossPnl, netPnl, and rMultiple must remain null.
       security:
         - bearerAuth: []
       parameters:
@@ -1038,7 +1078,7 @@ paths:
               notes: Closed at target resistance.
       responses:
         "200":
-          description: Trade updated successfully with recalculated realized metrics.
+          description: Trade updated successfully with persisted field values.
           content:
             application/json:
               schema:
@@ -1511,6 +1551,52 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/TradingAccountResponse"
+
+    StrategyResponse:
+      type: object
+      description: Trading strategy summary belonging to the authenticated user.
+      required:
+        - id
+        - name
+        - description
+        - archived
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 33333333-3333-3333-3333-333333333333
+        name:
+          type: string
+          example: London Breakout
+        description:
+          type:
+            - string
+            - "null"
+          example: Opening range breakout during London session.
+        archived:
+          type: boolean
+          example: false
+        createdAt:
+          type: string
+          format: date-time
+          example: "2026-10-01T12:00:00Z"
+        updatedAt:
+          type: string
+          format: date-time
+          example: "2026-10-01T12:00:00Z"
+
+    StrategyListResponse:
+      type: object
+      description: List of the authenticated user's strategies ordered by name ascending.
+      required:
+        - strategies
+      properties:
+        strategies:
+          type: array
+          items:
+            $ref: "#/components/schemas/StrategyResponse"
 
     ResolvedDashboardPeriod:
       type: object
@@ -2308,9 +2394,27 @@ components:
       type: object
       description: >-
         Partial update payload for PATCH /api/v1/trades/{tradeId}. Omitted fields are left
-        unchanged; explicit null clears nullable fields. Immutable fields (tradeNumber,
-        accountId, userId) and strategy assignment are not supported.
+        unchanged; explicit null clears nullable fields (strategyId, exitPrice, stopLoss,
+        takeProfit, plannedRisk, rMultiple, closedAt, notes). Only tradeNumber (and userId)
+        remain immutable.
       properties:
+        accountId:
+          type: string
+          format: uuid
+          description: >-
+            Optional destination trading account UUID owned by the authenticated user. Must be
+            non-archived, share the exact same currency as the current account, and not already
+            contain the trade's tradeNumber.
+          example: 11111111-1111-1111-1111-111111111111
+        strategyId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: >-
+            Optional strategy UUID owned by the authenticated user. Explicit null clears the
+            assigned strategy.
+          example: 33333333-3333-3333-3333-333333333333
         instrument:
           type: string
           maxLength: 32
@@ -2359,6 +2463,33 @@ components:
             - "null"
           description: Nullable non-negative planned risk amount in account currency.
           example: "10.0000"
+        grossPnl:
+          type:
+            - string
+            - "null"
+          description: >-
+            Manual Gross P&L for CLOSED trades (NUMERIC(19,4), max 4 decimal places). Persisted
+            verbatim when supplied; omitted preserves existing value on CLOSED trades or computes
+            default during OPEN -> CLOSED transition. Must be null on OPEN trades.
+          example: "6.0500"
+        netPnl:
+          type:
+            - string
+            - "null"
+          description: >-
+            Manual Net P&L for CLOSED trades (NUMERIC(19,4), max 4 decimal places). Persisted
+            verbatim when supplied; omitted preserves existing value on CLOSED trades or computes
+            default during OPEN -> CLOSED transition. Must be null on OPEN trades.
+          example: "5.2500"
+        rMultiple:
+          type:
+            - string
+            - "null"
+          description: >-
+            Nullable manual R Multiple for CLOSED trades (NUMERIC(10,4), max 4 decimal places).
+            Persisted verbatim when supplied; explicit null clears it on CLOSED trades. Must be
+            null on OPEN trades.
+          example: "0.5250"
         openedAt:
           type: string
           format: date-time

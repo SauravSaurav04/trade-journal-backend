@@ -3,13 +3,17 @@ package com.selfedge.service;
 import com.selfedge.dto.trade.TradeDetailResponse;
 import com.selfedge.dto.trade.TradeUpdateRequest;
 import com.selfedge.entity.AssetClass;
+import com.selfedge.entity.Strategy;
 import com.selfedge.entity.Trade;
 import com.selfedge.entity.TradeSide;
 import com.selfedge.entity.TradeStatus;
+import com.selfedge.entity.TradingAccount;
 import com.selfedge.exception.InvalidRequestParameterException;
 import com.selfedge.exception.ResourceNotFoundException;
 import com.selfedge.exception.TradeStateConflictException;
+import com.selfedge.repository.StrategyRepository;
 import com.selfedge.repository.TradeRepository;
+import com.selfedge.repository.TradingAccountRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,9 +25,17 @@ import java.util.UUID;
 public class TradeCommandService {
 
     private final TradeRepository tradeRepository;
+    private final TradingAccountRepository tradingAccountRepository;
+    private final StrategyRepository strategyRepository;
 
-    public TradeCommandService(TradeRepository tradeRepository) {
+    public TradeCommandService(
+            TradeRepository tradeRepository,
+            TradingAccountRepository tradingAccountRepository,
+            StrategyRepository strategyRepository
+    ) {
         this.tradeRepository = tradeRepository;
+        this.tradingAccountRepository = tradingAccountRepository;
+        this.strategyRepository = strategyRepository;
     }
 
     @Transactional
@@ -81,6 +93,59 @@ public class TradeCommandService {
         }
 
         try {
+            // Optional Trading Account transfer (same-currency, non-archived, unique trade_number)
+            if (request.isAccountIdSpecified()) {
+                UUID targetAccountId = request.getAccountId();
+                if (targetAccountId == null) {
+                    throw new InvalidRequestParameterException("accountId must not be null.");
+                }
+                if (!targetAccountId.equals(trade.getAccount().getId())) {
+                    TradingAccount targetAccount = tradingAccountRepository
+                            .findByIdAndUserId(targetAccountId, userId)
+                            .orElseThrow(() -> new ResourceNotFoundException("Destination trading account was not found."));
+                    if (targetAccount.isArchived()) {
+                        throw new TradeStateConflictException(
+                                "Cannot move a trade to an archived trading account."
+                        );
+                    }
+                    if (!trade.getAccount().getCurrency().equals(targetAccount.getCurrency())) {
+                        throw new TradeStateConflictException(
+                                "Cross-currency account transfers are not allowed ("
+                                        + trade.getAccount().getCurrency()
+                                        + " to "
+                                        + targetAccount.getCurrency()
+                                        + ")."
+                        );
+                    }
+                    boolean duplicateNumber = tradeRepository.existsByAccountIdAndTradeNumberAndIdNot(
+                            targetAccount.getId(),
+                            trade.getTradeNumber(),
+                            trade.getId()
+                    );
+                    if (duplicateNumber) {
+                        throw new TradeStateConflictException(
+                                "The destination trading account already contains trade #"
+                                        + trade.getTradeNumber()
+                                        + "."
+                        );
+                    }
+                    trade.transferAccount(targetAccount);
+                }
+            }
+
+            // Optional Strategy assignment or clearing (explicit null clears)
+            if (request.isStrategyIdSpecified()) {
+                UUID targetStrategyId = request.getStrategyId();
+                if (targetStrategyId == null) {
+                    trade.assignStrategy(null);
+                } else {
+                    Strategy strategy = strategyRepository
+                            .findByIdAndUserId(targetStrategyId, userId)
+                            .orElseThrow(() -> new ResourceNotFoundException("Strategy was not found."));
+                    trade.assignStrategy(strategy);
+                }
+            }
+
             trade.updateDetails(
                     instrument,
                     assetClass,
@@ -96,7 +161,13 @@ public class TradeCommandService {
                     plannedRisk,
                     openedAt,
                     closedAt,
-                    notes
+                    notes,
+                    request.isGrossPnlSpecified(),
+                    request.getGrossPnl(),
+                    request.isNetPnlSpecified(),
+                    request.getNetPnl(),
+                    request.isRMultipleSpecified(),
+                    request.getRMultiple()
             );
         } catch (IllegalArgumentException ex) {
             throw new InvalidRequestParameterException(ex.getMessage());
