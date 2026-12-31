@@ -15,9 +15,20 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-public interface TradeRepository extends JpaRepository<Trade, UUID> {
+public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeRepositoryCustom {
 
     Optional<Trade> findByIdAndUserId(UUID id, UUID userId);
+
+    @EntityGraph(attributePaths = {"account", "strategy"})
+    @Query("""
+            SELECT t FROM Trade t
+            WHERE t.id = :id
+              AND t.user.id = :userId
+            """)
+    Optional<Trade> findByIdAndUserIdWithDetails(
+            @Param("id") UUID id,
+            @Param("userId") UUID userId
+    );
 
     List<Trade> findAllByUserIdAndAccountIdOrderByOpenedAtDescIdDesc(UUID userId, UUID accountId);
 
