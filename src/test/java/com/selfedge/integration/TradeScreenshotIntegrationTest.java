@@ -382,6 +382,79 @@ class TradeScreenshotIntegrationTest {
         assertEquals(Set.of("5m/chart.png", "5m/chart (2).png", "1D/daily.png"), entryNames);
     }
 
+    @Test
+    void archivedAccountAllowsReadAndDownloadButRejectsUploadAndDelete() throws Exception {
+        User owner = createUser("archive-owner");
+        User other = createUser("archive-other");
+        TradingAccount account = createAccount(owner, "Archived Live");
+        Trade trade = createTrade(owner, account, 1L, "EURUSD");
+        String base = "/api/v1/trades/" + trade.getId() + "/screenshots";
+
+        // Upload while active succeeds
+        byte[] png = createPng(32, 32);
+        mockMvc.perform(multipart(base)
+                        .header(HttpHeaders.AUTHORIZATION, bearerToken(owner))
+                        .file(new MockMultipartFile("files", "entry.png", "image/png", png))
+                        .param("category", "ENTRY")
+                        .param("timeframe", "5m"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.entryTotal").value(1));
+
+        UUID shotId = screenshotRepository
+                .findAllByTradeIdAndUserIdOrderByCreatedAtAscIdAsc(trade.getId(), owner.getId())
+                .get(0)
+                .getId();
+
+        // Archive the account
+        account.archive();
+        tradingAccountRepository.saveAndFlush(account);
+
+        // Read metadata, content, and ZIP download remain available
+        mockMvc.perform(get(base)
+                        .header(HttpHeaders.AUTHORIZATION, bearerToken(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.entryTotal").value(1));
+
+        mockMvc.perform(get(base + "/" + shotId + "/content")
+                        .header(HttpHeaders.AUTHORIZATION, bearerToken(owner)))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("image/png"));
+
+        mockMvc.perform(get(base + "/download")
+                        .header(HttpHeaders.AUTHORIZATION, bearerToken(owner))
+                        .param("category", "ENTRY"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, containsString(".zip")));
+
+        // Upload and delete on archived account return 409 Conflict without mutating data
+        mockMvc.perform(multipart(base)
+                        .header(HttpHeaders.AUTHORIZATION, bearerToken(owner))
+                        .file(new MockMultipartFile("files", "blocked.png", "image/png", png))
+                        .param("category", "EXIT")
+                        .param("timeframe", "15m"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message", containsString("archived")));
+
+        mockMvc.perform(delete(base + "/" + shotId)
+                        .header(HttpHeaders.AUTHORIZATION, bearerToken(owner)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message", containsString("archived")));
+
+        assertEquals(1, screenshotRepository.count());
+
+        // Cross-user requests still return 404 (never leak archived status)
+        mockMvc.perform(multipart(base)
+                        .header(HttpHeaders.AUTHORIZATION, bearerToken(other))
+                        .file(new MockMultipartFile("files", "x.png", "image/png", png))
+                        .param("category", "ENTRY")
+                        .param("timeframe", "5m"))
+                .andExpect(status().isNotFound());
+
+        mockMvc.perform(delete(base + "/" + shotId)
+                        .header(HttpHeaders.AUTHORIZATION, bearerToken(other)))
+                .andExpect(status().isNotFound());
+    }
+
     private User createUser(String suffix) {
         String email = "shot-" + suffix + "-" + UUID.randomUUID().toString().substring(0, 8) + "@example.com";
         return userRepository.save(new User(

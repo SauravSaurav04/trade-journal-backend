@@ -9,6 +9,7 @@ import com.selfedge.entity.TradeScreenshot;
 import com.selfedge.entity.User;
 import com.selfedge.exception.InvalidRequestParameterException;
 import com.selfedge.exception.ResourceNotFoundException;
+import com.selfedge.exception.TradeStateConflictException;
 import com.selfedge.repository.TradeRepository;
 import com.selfedge.repository.TradeScreenshotRepository;
 import com.selfedge.repository.TradeScreenshotRepository.ScreenshotCountProjection;
@@ -119,7 +120,13 @@ public class TradeScreenshotService {
             );
         }
 
-        Trade trade = verifyTradeOwnership(userId, tradeId);
+        // Verify ownership first so cross-user IDs always return 404 (never leak archived status).
+        Trade trade = verifyTradeOwnershipWithAccount(userId, tradeId);
+        if (trade.getAccount().isArchived()) {
+            throw new TradeStateConflictException(
+                    "Screenshots in an archived trading account are read-only and cannot be uploaded."
+            );
+        }
         User user = userRepository.getReferenceById(userId);
 
         // Validate all files completely before persisting any file or metadata.
@@ -188,7 +195,13 @@ public class TradeScreenshotService {
 
     @Transactional
     public void deleteScreenshot(UUID userId, UUID tradeId, UUID screenshotId) {
-        verifyTradeOwnership(userId, tradeId);
+        // Verify ownership first so cross-user IDs always return 404 (never leak archived status).
+        Trade trade = verifyTradeOwnershipWithAccount(userId, tradeId);
+        if (trade.getAccount().isArchived()) {
+            throw new TradeStateConflictException(
+                    "Screenshots in an archived trading account are read-only and cannot be deleted."
+            );
+        }
         TradeScreenshot screenshot = screenshotRepository
                 .findByIdAndTradeIdAndUserId(screenshotId, tradeId, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Screenshot was not found."));
@@ -253,6 +266,11 @@ public class TradeScreenshotService {
 
     private Trade verifyTradeOwnership(UUID userId, UUID tradeId) {
         return tradeRepository.findByIdAndUserId(tradeId, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Trade was not found."));
+    }
+
+    private Trade verifyTradeOwnershipWithAccount(UUID userId, UUID tradeId) {
+        return tradeRepository.findByIdAndUserIdWithDetails(tradeId, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Trade was not found."));
     }
 
