@@ -18,6 +18,10 @@ spring:
     enabled: true
     locations: classpath:db/migration
     baseline-on-migrate: false
+  servlet:
+    multipart:
+      max-file-size: 11MB
+      max-request-size: 105MB
 
 management:
   endpoints:
@@ -56,3 +60,8 @@ app:
       secure: true
       same-site: Lax
       domain: ""
+  storage:
+    screenshots:
+      provider: local
+      local-dir: ${java.io.tmpdir}/selfedge-test-screenshots
+      max-file-size-bytes: 10485760

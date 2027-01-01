@@ -46,6 +46,7 @@ public class Trade {
     private static final int MONEY_SCALE = 4;
     private static final int R_MULTIPLE_SCALE = 4;
     private static final BigDecimal ZERO_AMOUNT = BigDecimal.ZERO.setScale(MONEY_SCALE);
+    private static final BigDecimal MAX_PRICE_QUANTITY_ABS = new BigDecimal("99999999999.99999999");
     private static final BigDecimal MAX_MONEY_ABS = new BigDecimal("999999999999999.9999");
     private static final BigDecimal MAX_R_MULTIPLE_ABS = new BigDecimal("999999.9999");
     private static final int MAX_INSTRUMENT_LENGTH = 32;
@@ -60,7 +61,7 @@ public class Trade {
     private User user;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "account_id", nullable = false, updatable = false)
+    @JoinColumn(name = "account_id", nullable = false)
     private TradingAccount account;
 
     @ManyToOne(fetch = FetchType.LAZY)
@@ -322,6 +323,7 @@ public class Trade {
         }
         BigDecimal normalizedExitPrice = normalizeScale(exitPrice, PRICE_QUANTITY_SCALE);
         requirePositive(normalizedExitPrice, "exitPrice");
+        requireWithinRange(normalizedExitPrice, MAX_PRICE_QUANTITY_ABS, "exitPrice", "NUMERIC(19,8)");
         if (closedAt == null) {
             throw new IllegalArgumentException("closedAt must not be null.");
         }
@@ -329,20 +331,300 @@ public class Trade {
             throw new IllegalArgumentException("closedAt must not be earlier than openedAt.");
         }
 
-        BigDecimal effectiveEntryPrice = normalizeScale(this.entryPrice, PRICE_QUANTITY_SCALE);
-        BigDecimal effectiveQuantity = normalizeScale(this.quantity, PRICE_QUANTITY_SCALE);
-        BigDecimal priceDiff = this.side == TradeSide.BUY
-                ? normalizedExitPrice.subtract(effectiveEntryPrice)
-                : effectiveEntryPrice.subtract(normalizedExitPrice);
+        RealizedMetrics metrics = calculateRealizedMetrics(
+                this.side,
+                this.entryPrice,
+                normalizedExitPrice,
+                this.quantity,
+                this.fees,
+                this.swapFee,
+                this.plannedRisk
+        );
+
+        this.status = TradeStatus.CLOSED;
+        this.exitPrice = normalizedExitPrice;
+        this.closedAt = closedAt;
+        this.grossPnl = metrics.grossPnl();
+        this.netPnl = metrics.netPnl();
+        this.rMultiple = metrics.rMultiple();
+    }
+
+    /**
+     * Updates editable fields of this trade while preserving database constraints, immutable
+     * identity fields ({@code id}, {@code user}, {@code tradeNumber}), and the strict one-way
+     * lifecycle ({@code OPEN -> CLOSED}).
+     *
+     * <p>Manual P&amp;L / R Multiple semantics for {@code CLOSED} trades:
+     * <ul>
+     *   <li>If {@code status} is already {@code CLOSED}, omitted realized metrics preserve their
+     *       existing persisted values (never silently overwritten).</li>
+     *   <li>If transitioning {@code OPEN -> CLOSED}, omitted realized metrics are initialized using
+     *       {@link #calculateRealizedMetrics}.</li>
+     *   <li>Explicitly supplied {@code grossPnl}, {@code netPnl}, or {@code rMultiple} values are
+     *       validated and persisted verbatim.</li>
+     * </ul>
+     */
+    public void updateDetails(
+            String instrument,
+            AssetClass assetClass,
+            TradeSide side,
+            TradeStatus targetStatus,
+            BigDecimal entryPrice,
+            BigDecimal exitPrice,
+            BigDecimal quantity,
+            BigDecimal stopLoss,
+            BigDecimal takeProfit,
+            BigDecimal fees,
+            BigDecimal swapFee,
+            BigDecimal plannedRisk,
+            Instant openedAt,
+            Instant closedAt,
+            String notes,
+            boolean grossPnlSpecified,
+            BigDecimal requestedGrossPnl,
+            boolean netPnlSpecified,
+            BigDecimal requestedNetPnl,
+            boolean rMultipleSpecified,
+            BigDecimal requestedRMultiple
+    ) {
+        if (targetStatus == null) {
+            throw new IllegalArgumentException("status must not be null.");
+        }
+        if (this.status == TradeStatus.CLOSED && targetStatus == TradeStatus.OPEN) {
+            throw new IllegalStateException("Closed trades cannot be reopened.");
+        }
+        String trimmedInstrument = normalizeRequiredInstrument(instrument);
+        if (assetClass == null) {
+            throw new IllegalArgumentException("assetClass must not be null.");
+        }
+        if (side == null) {
+            throw new IllegalArgumentException("side must not be null.");
+        }
+
+        BigDecimal normalizedEntryPrice = normalizeScale(entryPrice, PRICE_QUANTITY_SCALE);
+        requirePositive(normalizedEntryPrice, "entryPrice");
+        requireWithinRange(normalizedEntryPrice, MAX_PRICE_QUANTITY_ABS, "entryPrice", "NUMERIC(19,8)");
+
+        BigDecimal normalizedQuantity = normalizeScale(quantity, PRICE_QUANTITY_SCALE);
+        requirePositive(normalizedQuantity, "quantity");
+        requireWithinRange(normalizedQuantity, MAX_PRICE_QUANTITY_ABS, "quantity", "NUMERIC(19,8)");
+
+        BigDecimal normalizedStopLoss = normalizeScale(stopLoss, PRICE_QUANTITY_SCALE);
+        if (normalizedStopLoss != null) {
+            requirePositive(normalizedStopLoss, "stopLoss");
+            requireWithinRange(normalizedStopLoss, MAX_PRICE_QUANTITY_ABS, "stopLoss", "NUMERIC(19,8)");
+        }
+
+        BigDecimal normalizedTakeProfit = normalizeScale(takeProfit, PRICE_QUANTITY_SCALE);
+        if (normalizedTakeProfit != null) {
+            requirePositive(normalizedTakeProfit, "takeProfit");
+            requireWithinRange(normalizedTakeProfit, MAX_PRICE_QUANTITY_ABS, "takeProfit", "NUMERIC(19,8)");
+        }
+
+        BigDecimal normalizedFees = normalizeScale(fees, MONEY_SCALE);
+        if (normalizedFees == null || normalizedFees.signum() < 0) {
+            throw new IllegalArgumentException("fees must not be negative.");
+        }
+        requireWithinRange(normalizedFees, MAX_MONEY_ABS, "fees", "NUMERIC(19,4)");
+
+        BigDecimal normalizedSwapFee = normalizeScale(swapFee, MONEY_SCALE);
+        if (normalizedSwapFee == null) {
+            throw new IllegalArgumentException("swapFee must not be null.");
+        }
+        requireWithinRange(normalizedSwapFee, MAX_MONEY_ABS, "swapFee", "NUMERIC(19,4)");
+
+        BigDecimal normalizedPlannedRisk = normalizeScale(plannedRisk, MONEY_SCALE);
+        if (normalizedPlannedRisk != null) {
+            if (normalizedPlannedRisk.signum() < 0) {
+                throw new IllegalArgumentException("plannedRisk must not be negative.");
+            }
+            requireWithinRange(normalizedPlannedRisk, MAX_MONEY_ABS, "plannedRisk", "NUMERIC(19,4)");
+        }
+
+        if (openedAt == null) {
+            throw new IllegalArgumentException("openedAt must not be null.");
+        }
+
+        if (targetStatus == TradeStatus.OPEN) {
+            if (exitPrice != null) {
+                throw new IllegalArgumentException("exitPrice must be null for OPEN trades.");
+            }
+            if (closedAt != null) {
+                throw new IllegalArgumentException("closedAt must be null for OPEN trades.");
+            }
+            if (grossPnlSpecified && requestedGrossPnl != null) {
+                throw new IllegalArgumentException("grossPnl must be null for OPEN trades.");
+            }
+            if (netPnlSpecified && requestedNetPnl != null) {
+                throw new IllegalArgumentException("netPnl must be null for OPEN trades.");
+            }
+            if (rMultipleSpecified && requestedRMultiple != null) {
+                throw new IllegalArgumentException("rMultiple must be null for OPEN trades.");
+            }
+            this.instrument = trimmedInstrument;
+            this.assetClass = assetClass;
+            this.side = side;
+            this.status = TradeStatus.OPEN;
+            this.entryPrice = normalizedEntryPrice;
+            this.exitPrice = null;
+            this.quantity = normalizedQuantity;
+            this.stopLoss = normalizedStopLoss;
+            this.takeProfit = normalizedTakeProfit;
+            this.fees = normalizedFees;
+            this.swapFee = normalizedSwapFee;
+            this.plannedRisk = normalizedPlannedRisk;
+            this.grossPnl = null;
+            this.netPnl = null;
+            this.rMultiple = null;
+            this.openedAt = openedAt;
+            this.closedAt = null;
+            this.notes = notes;
+            return;
+        }
+
+        BigDecimal normalizedExitPrice = normalizeScale(exitPrice, PRICE_QUANTITY_SCALE);
+        requirePositive(normalizedExitPrice, "exitPrice");
+        requireWithinRange(normalizedExitPrice, MAX_PRICE_QUANTITY_ABS, "exitPrice", "NUMERIC(19,8)");
+        if (closedAt == null) {
+            throw new IllegalArgumentException("closedAt is required when status is CLOSED.");
+        }
+        if (closedAt.isBefore(openedAt)) {
+            throw new IllegalArgumentException("closedAt must not be earlier than openedAt.");
+        }
+
+        boolean wasOpen = this.status == TradeStatus.OPEN;
+        RealizedMetrics defaultMetrics = wasOpen
+                && (!grossPnlSpecified || !netPnlSpecified || !rMultipleSpecified)
+                ? calculateRealizedMetrics(
+                        side,
+                        normalizedEntryPrice,
+                        normalizedExitPrice,
+                        normalizedQuantity,
+                        normalizedFees,
+                        normalizedSwapFee,
+                        normalizedPlannedRisk
+                )
+                : null;
+
+        BigDecimal nextGrossPnl;
+        if (grossPnlSpecified) {
+            if (requestedGrossPnl == null) {
+                throw new IllegalArgumentException("grossPnl must not be null for CLOSED trades.");
+            }
+            requireMaxScale(requestedGrossPnl, MONEY_SCALE, "grossPnl");
+            nextGrossPnl = normalizeScale(requestedGrossPnl, MONEY_SCALE);
+            requireWithinRange(nextGrossPnl, MAX_MONEY_ABS, "grossPnl", "NUMERIC(19,4)");
+        } else if (wasOpen) {
+            nextGrossPnl = defaultMetrics.grossPnl();
+        } else {
+            nextGrossPnl = this.grossPnl;
+        }
+
+        BigDecimal nextNetPnl;
+        if (netPnlSpecified) {
+            if (requestedNetPnl == null) {
+                throw new IllegalArgumentException("netPnl must not be null for CLOSED trades.");
+            }
+            requireMaxScale(requestedNetPnl, MONEY_SCALE, "netPnl");
+            nextNetPnl = normalizeScale(requestedNetPnl, MONEY_SCALE);
+            requireWithinRange(nextNetPnl, MAX_MONEY_ABS, "netPnl", "NUMERIC(19,4)");
+        } else if (wasOpen) {
+            nextNetPnl = defaultMetrics.netPnl();
+        } else {
+            nextNetPnl = this.netPnl;
+        }
+
+        BigDecimal nextRMultiple;
+        if (rMultipleSpecified) {
+            if (requestedRMultiple == null) {
+                nextRMultiple = null;
+            } else {
+                requireMaxScale(requestedRMultiple, R_MULTIPLE_SCALE, "rMultiple");
+                nextRMultiple = normalizeScale(requestedRMultiple, R_MULTIPLE_SCALE);
+                requireWithinRange(nextRMultiple, MAX_R_MULTIPLE_ABS, "rMultiple", "NUMERIC(10,4)");
+            }
+        } else if (wasOpen) {
+            nextRMultiple = defaultMetrics.rMultiple();
+        } else {
+            nextRMultiple = this.rMultiple;
+        }
+
+        this.instrument = trimmedInstrument;
+        this.assetClass = assetClass;
+        this.side = side;
+        this.status = TradeStatus.CLOSED;
+        this.entryPrice = normalizedEntryPrice;
+        this.exitPrice = normalizedExitPrice;
+        this.quantity = normalizedQuantity;
+        this.stopLoss = normalizedStopLoss;
+        this.takeProfit = normalizedTakeProfit;
+        this.fees = normalizedFees;
+        this.swapFee = normalizedSwapFee;
+        this.plannedRisk = normalizedPlannedRisk;
+        this.grossPnl = nextGrossPnl;
+        this.netPnl = nextNetPnl;
+        this.rMultiple = nextRMultiple;
+        this.openedAt = openedAt;
+        this.closedAt = closedAt;
+        this.notes = notes;
+    }
+
+    private static void requireMaxScale(BigDecimal value, int maxScale, String fieldName) {
+        if (value.stripTrailingZeros().scale() > maxScale) {
+            throw new IllegalArgumentException(
+                    fieldName + " must have at most " + maxScale + " decimal places."
+            );
+        }
+    }
+
+    /**
+     * Moves this trade to another active trading account owned by the same user with the exact
+     * same currency, without modifying {@code tradeNumber}.
+     */
+    public void transferAccount(TradingAccount targetAccount) {
+        if (targetAccount == null) {
+            throw new IllegalArgumentException("accountId must not be null.");
+        }
+        validateOwnership(this.user, targetAccount.getUser(), "Trading account");
+        if (targetAccount.isArchived()) {
+            throw new IllegalStateException("Cannot move a trade to an archived trading account.");
+        }
+        if (!this.account.getCurrency().equals(targetAccount.getCurrency())) {
+            throw new IllegalStateException(
+                    "Cross-currency account transfers are not allowed ("
+                            + this.account.getCurrency()
+                            + " to "
+                            + targetAccount.getCurrency()
+                            + ")."
+            );
+        }
+        this.account = targetAccount;
+    }
+
+    private static RealizedMetrics calculateRealizedMetrics(
+            TradeSide side,
+            BigDecimal entryPrice,
+            BigDecimal exitPrice,
+            BigDecimal quantity,
+            BigDecimal fees,
+            BigDecimal swapFee,
+            BigDecimal plannedRisk
+    ) {
+        BigDecimal effectiveEntryPrice = normalizeScale(entryPrice, PRICE_QUANTITY_SCALE);
+        BigDecimal effectiveExitPrice = normalizeScale(exitPrice, PRICE_QUANTITY_SCALE);
+        BigDecimal effectiveQuantity = normalizeScale(quantity, PRICE_QUANTITY_SCALE);
+        BigDecimal priceDiff = side == TradeSide.BUY
+                ? effectiveExitPrice.subtract(effectiveEntryPrice)
+                : effectiveEntryPrice.subtract(effectiveExitPrice);
 
         BigDecimal calculatedGrossPnl = priceDiff
                 .multiply(effectiveQuantity)
                 .setScale(MONEY_SCALE, RoundingMode.HALF_UP);
         requireWithinRange(calculatedGrossPnl, MAX_MONEY_ABS, "grossPnl", "NUMERIC(19,4)");
 
-        BigDecimal effectiveFees = this.fees != null ? normalizeScale(this.fees, MONEY_SCALE) : ZERO_AMOUNT;
-        BigDecimal effectiveSwapFee = this.swapFee != null ? normalizeScale(this.swapFee, MONEY_SCALE) : ZERO_AMOUNT;
-        BigDecimal effectivePlannedRisk = normalizeScale(this.plannedRisk, MONEY_SCALE);
+        BigDecimal effectiveFees = fees != null ? normalizeScale(fees, MONEY_SCALE) : ZERO_AMOUNT;
+        BigDecimal effectiveSwapFee = swapFee != null ? normalizeScale(swapFee, MONEY_SCALE) : ZERO_AMOUNT;
+        BigDecimal effectivePlannedRisk = normalizeScale(plannedRisk, MONEY_SCALE);
 
         BigDecimal calculatedNetPnl = calculatedGrossPnl
                 .subtract(effectiveFees)
@@ -360,12 +642,10 @@ public class Trade {
             requireWithinRange(calculatedRMultiple, MAX_R_MULTIPLE_ABS, "rMultiple", "NUMERIC(10,4)");
         }
 
-        this.status = TradeStatus.CLOSED;
-        this.exitPrice = normalizedExitPrice;
-        this.closedAt = closedAt;
-        this.grossPnl = calculatedGrossPnl;
-        this.netPnl = calculatedNetPnl;
-        this.rMultiple = calculatedRMultiple;
+        return new RealizedMetrics(calculatedGrossPnl, calculatedNetPnl, calculatedRMultiple);
+    }
+
+    private record RealizedMetrics(BigDecimal grossPnl, BigDecimal netPnl, BigDecimal rMultiple) {
     }
 
     public void assignStrategy(Strategy strategy) {
