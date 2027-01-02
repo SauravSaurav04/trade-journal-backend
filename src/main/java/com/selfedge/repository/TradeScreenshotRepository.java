@@ -4,6 +4,7 @@ import com.selfedge.entity.ScreenshotCategory;
 import com.selfedge.entity.ScreenshotTimeframe;
 import com.selfedge.entity.TradeScreenshot;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -40,6 +41,32 @@ public interface TradeScreenshotRepository extends JpaRepository<TradeScreenshot
     List<ScreenshotCountProjection> countByCategoryAndTimeframe(
             @Param("tradeId") UUID tradeId,
             @Param("userId") UUID userId
+    );
+
+    @Query("""
+            SELECT s.storagePath
+            FROM TradeScreenshot s
+            WHERE s.user.id = :userId
+              AND s.trade.account.id = :accountId
+            """)
+    List<String> findStoragePathsByUserIdAndAccountId(
+            @Param("userId") UUID userId,
+            @Param("accountId") UUID accountId
+    );
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            DELETE FROM TradeScreenshot s
+            WHERE s.user.id = :userId
+              AND s.trade.id IN (
+                  SELECT t.id FROM Trade t
+                  WHERE t.user.id = :userId
+                    AND t.account.id = :accountId
+              )
+            """)
+    int deleteAllByUserIdAndAccountId(
+            @Param("userId") UUID userId,
+            @Param("accountId") UUID accountId
     );
 
     interface ScreenshotCountProjection {

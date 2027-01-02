@@ -169,5 +169,13 @@ class HealthAndOpenApiIntegrationTest {
 		assertTrue(paths.containsKey("/api/v1/auth/change-password"));
 		assertTrue(schemas.containsKey("UpdateUserProfileRequest"));
 		assertTrue(schemas.containsKey("ChangePasswordRequest"));
+
+		// Verify Trading Account DELETE contract and optional broker field
+		Map<String, Object> accountByIdPath = (Map<String, Object>) paths.get("/api/v1/trading-accounts/{accountId}");
+		assertNotNull(accountByIdPath);
+		assertTrue(accountByIdPath.containsKey("delete"));
+		Map<String, Object> createAccountSchema = (Map<String, Object>) schemas.get("CreateTradingAccountRequest");
+		Map<String, Object> createProps = (Map<String, Object>) createAccountSchema.get("properties");
+		assertTrue(createProps.containsKey("broker"));
 	}
 }

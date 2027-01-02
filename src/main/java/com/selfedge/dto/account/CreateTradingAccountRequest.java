@@ -24,6 +24,9 @@ public record CreateTradingAccountRequest(
         @Size(max = 100, message = "name must not exceed 100 characters.")
         String name,
 
+        @Size(max = 100, message = "broker must not exceed 100 characters.")
+        String broker,
+
         @NotNull(message = "accountType is required.")
         TradingAccountType accountType,
 
@@ -39,6 +42,10 @@ public record CreateTradingAccountRequest(
     public CreateTradingAccountRequest {
         if (name != null) {
             name = name.trim();
+        }
+        if (broker != null) {
+            String trimmedBroker = broker.trim();
+            broker = trimmedBroker.isEmpty() ? null : trimmedBroker;
         }
         if (currency != null) {
             currency = currency.trim().toUpperCase(Locale.ROOT);

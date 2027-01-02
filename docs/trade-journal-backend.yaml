@@ -480,6 +480,39 @@ paths:
           $ref: "#/components/responses/ForbiddenError"
         "500":
           $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/trading-accounts/{accountId}:
+    delete:
+      tags:
+        - Trading Accounts
+      operationId: deleteTradingAccount
+      summary: Permanently Delete Trading Account
+      description: >-
+        Permanently deletes a trading account owned by the authenticated user along with all
+        associated trades and trade screenshots in a single transaction. User-scoped strategies
+        are preserved. Stored screenshot files are removed only after commit. Returns 404 when
+        the account does not exist or belongs to another user.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          description: UUID of the trading account to permanently delete.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Trading account and its associated records deleted permanently.
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
         "403":
           $ref: "#/components/responses/ForbiddenError"
         "500":
@@ -1610,6 +1643,13 @@ components:
           maxLength: 100
           description: Display name for the trading account (surrounding whitespace is trimmed).
           example: My Funded Account
+        broker:
+          type:
+            - string
+            - "null"
+          maxLength: 100
+          description: Optional broker or prop-firm name (trimmed; blank values normalize to null).
+          example: FTMO
         accountType:
           $ref: "#/components/schemas/TradingAccountType"
         initialBalance:
