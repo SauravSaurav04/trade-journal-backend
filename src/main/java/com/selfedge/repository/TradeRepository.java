@@ -440,6 +440,7 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
     @Query("""
             SELECT
                 t.id AS id,
+                t.tradeNumber AS tradeNumber,
                 t.instrument AS instrument,
                 t.netPnl AS netPnl,
                 t.closedAt AS closedAt
@@ -463,6 +464,7 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
     @Query("""
             SELECT
                 t.id AS id,
+                t.tradeNumber AS tradeNumber,
                 t.instrument AS instrument,
                 t.netPnl AS netPnl,
                 t.closedAt AS closedAt
@@ -483,6 +485,7 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
 
     interface TradePnlCurvePointProjection {
         UUID getId();
+        Long getTradeNumber();
         String getInstrument();
         BigDecimal getNetPnl();
         Instant getClosedAt();

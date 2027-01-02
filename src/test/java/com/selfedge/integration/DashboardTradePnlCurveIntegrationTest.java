@@ -170,18 +170,22 @@ class DashboardTradePnlCurveIntegrationTest {
                 .andExpect(jsonPath("$.period.to").value("2027-01-01T00:00:00Z"))
                 .andExpect(jsonPath("$.trades.length()").value(4))
                 .andExpect(jsonPath("$.trades[0].id").value(t1.getId().toString()))
+                .andExpect(jsonPath("$.trades[0].tradeNumber").value(t1.getTradeNumber().intValue()))
                 .andExpect(jsonPath("$.trades[0].instrument").value("EURUSD"))
                 .andExpect(jsonPath("$.trades[0].netPnl").value("-15.0000"))
                 .andExpect(jsonPath("$.trades[0].closedAt").value("2026-12-01T00:00:00Z"))
                 .andExpect(jsonPath("$.trades[1].id").value(t2.getId().toString()))
+                .andExpect(jsonPath("$.trades[1].tradeNumber").value(t2.getTradeNumber().intValue()))
                 .andExpect(jsonPath("$.trades[1].instrument").value("AAPL"))
                 .andExpect(jsonPath("$.trades[1].netPnl").value("0.0000"))
                 .andExpect(jsonPath("$.trades[1].closedAt").value("2026-12-03T15:30:00Z"))
                 .andExpect(jsonPath("$.trades[2].id").value(t3.getId().toString()))
+                .andExpect(jsonPath("$.trades[2].tradeNumber").value(t3.getTradeNumber().intValue()))
                 .andExpect(jsonPath("$.trades[2].instrument").value("GBPUSD"))
                 .andExpect(jsonPath("$.trades[2].netPnl").value("611.0000"))
                 .andExpect(jsonPath("$.trades[2].closedAt").value("2026-12-05T16:45:00Z"))
                 .andExpect(jsonPath("$.trades[3].id").value(t4.getId().toString()))
+                .andExpect(jsonPath("$.trades[3].tradeNumber").value(t4.getTradeNumber().intValue()))
                 .andExpect(jsonPath("$.trades[3].instrument").value("MSFT"))
                 .andExpect(jsonPath("$.trades[3].netPnl").value("-180.5000"))
                 .andExpect(jsonPath("$.trades[3].closedAt").value("2026-12-05T18:00:00Z"))
@@ -199,8 +203,9 @@ class DashboardTradePnlCurveIntegrationTest {
         assertFalse(root.has("points"));
 
         JsonNode firstTrade = root.get("trades").get(0);
-        assertEquals(4, firstTrade.size());
+        assertEquals(5, firstTrade.size());
         assertFalse(firstTrade.has("symbol"));
+        assertTrue(firstTrade.get("tradeNumber").isIntegralNumber());
         assertTrue(firstTrade.get("instrument").isString());
         assertTrue(firstTrade.get("netPnl").isString());
         assertTrue(firstTrade.get("closedAt").isString());
