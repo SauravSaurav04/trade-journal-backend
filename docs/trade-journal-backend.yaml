@@ -269,6 +269,39 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiError"
 
+  /api/v1/auth/change-password:
+    post:
+      tags:
+        - Authentication
+      operationId: changePassword
+      summary: Change Current User Password
+      description: >-
+        Verifies the authenticated user's current password, encodes and saves the new password
+        (8-72 characters, must differ from current password), revokes all active refresh tokens
+        for that user, and clears the HttpOnly refresh cookie.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePasswordRequest"
+      responses:
+        "204":
+          description: Password changed successfully, active sessions revoked, and refresh cookie cleared.
+          headers:
+            Set-Cookie:
+              description: Expired Set-Cookie header clearing the refresh token cookie.
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
   /api/v1/users/me:
     get:
       tags:
@@ -315,6 +348,39 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+
+    put:
+      tags:
+        - Users
+      operationId: updateCurrentUserProfile
+      summary: Update Current User Profile
+      description: >-
+        Updates the authenticated user's first name and last name.
+        Email address is read-only and cannot be changed through this endpoint.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUserProfileRequest"
+            example:
+              firstName: Jane
+              lastName: Trader
+      responses:
+        "200":
+          description: User profile updated successfully.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /api/v1/trading-accounts:
     get:
@@ -1365,6 +1431,40 @@ components:
             When true, issues a persistent refresh token cookie. When false or omitted, issues
             a session refresh token cookie.
           example: true
+
+    UpdateUserProfileRequest:
+      type: object
+      description: Request payload for updating the authenticated user's display name.
+      required:
+        - firstName
+        - lastName
+      properties:
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 100
+          example: Jane
+        lastName:
+          type: string
+          minLength: 1
+          maxLength: 100
+          example: Trader
+
+    ChangePasswordRequest:
+      type: object
+      description: Request payload for changing the authenticated user's password.
+      required:
+        - currentPassword
+        - newPassword
+      properties:
+        currentPassword:
+          type: string
+          format: password
+        newPassword:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 72
 
     UserResponse:
       type: object

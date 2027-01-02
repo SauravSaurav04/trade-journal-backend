@@ -160,5 +160,14 @@ class HealthAndOpenApiIntegrationTest {
 		assertTrue(schemas.containsKey("SupportedAccountCurrency"));
 		assertTrue(schemas.containsKey("TradingAccountType"));
 		assertTrue(schemas.containsKey("TradingAccountResponse"));
+
+		// Verify Users PUT and Change Password POST contracts
+		Map<String, Object> usersMePath = (Map<String, Object>) paths.get("/api/v1/users/me");
+		assertNotNull(usersMePath);
+		assertTrue(usersMePath.containsKey("get"));
+		assertTrue(usersMePath.containsKey("put"));
+		assertTrue(paths.containsKey("/api/v1/auth/change-password"));
+		assertTrue(schemas.containsKey("UpdateUserProfileRequest"));
+		assertTrue(schemas.containsKey("ChangePasswordRequest"));
 	}
 }

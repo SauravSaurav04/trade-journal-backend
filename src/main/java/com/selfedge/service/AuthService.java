@@ -1,8 +1,10 @@
 package com.selfedge.service;
 
 import com.selfedge.dto.auth.AuthResponse;
+import com.selfedge.dto.auth.ChangePasswordRequest;
 import com.selfedge.dto.auth.LoginRequest;
 import com.selfedge.dto.auth.RegisterRequest;
+import com.selfedge.dto.auth.UpdateUserProfileRequest;
 import com.selfedge.dto.auth.UserResponse;
 import com.selfedge.entity.RefreshToken;
 import com.selfedge.entity.User;
@@ -10,6 +12,7 @@ import com.selfedge.entity.UserRole;
 import com.selfedge.exception.EmailAlreadyExistsException;
 import com.selfedge.exception.InvalidCredentialsException;
 import com.selfedge.exception.InvalidRefreshTokenException;
+import com.selfedge.exception.InvalidRequestParameterException;
 import com.selfedge.repository.RefreshTokenRepository;
 import com.selfedge.repository.UserRepository;
 import com.selfedge.security.JwtService;
@@ -188,6 +191,41 @@ public class AuthService {
                 .filter(User::isEnabled)
                 .orElseThrow(InvalidCredentialsException::new);
         return UserResponse.from(user);
+    }
+
+    @Transactional
+    public UserResponse updateCurrentUserProfile(UUID userId, UpdateUserProfileRequest request) {
+        User user = userRepository.findById(userId)
+                .filter(User::isEnabled)
+                .orElseThrow(InvalidCredentialsException::new);
+        user.updateProfile(request.firstName(), request.lastName());
+        User saved = userRepository.saveAndFlush(user);
+        return UserResponse.from(saved);
+    }
+
+    @Transactional
+    public void changePassword(UUID userId, ChangePasswordRequest request) {
+        User user = userRepository.findById(userId)
+                .filter(User::isEnabled)
+                .orElseThrow(InvalidCredentialsException::new);
+
+        if (!passwordEncoder.matches(request.currentPassword(), user.getPasswordHash())) {
+            throw new InvalidRequestParameterException("Current password is incorrect.");
+        }
+
+        if (passwordEncoder.matches(request.newPassword(), user.getPasswordHash())) {
+            throw new InvalidRequestParameterException(
+                    "New password must be different from your current password."
+            );
+        }
+
+        user.changePassword(passwordEncoder.encode(request.newPassword()));
+        userRepository.saveAndFlush(user);
+
+        // Revoke all active refresh tokens so sessions authenticated with the old password cannot continue.
+        int revokedCount = refreshTokenRepository.revokeAllActiveByUserId(user.getId(), Instant.now());
+        log.info("Password changed for userId={}; revoked {} active refresh session(s).",
+                user.getId(), revokedCount);
     }
 
     private AuthResponse buildAuthResponse(User user) {

@@ -44,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -463,6 +464,186 @@ class AuthIntegrationTest {
                         .header(HttpHeaders.ORIGIN, "https://evil.example.com")
                         .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST"))
                 .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, not("https://evil.example.com")));
+    }
+
+    @Test
+    void updateCurrentUserProfileUpdatesFirstAndLastNameAndEnforcesOwnership() throws Exception {
+        registerUser("Alice", "Initial", "alice@example.com", DEFAULT_PASSWORD);
+        registerUser("Bob", "Other", "bob@example.com", DEFAULT_PASSWORD);
+
+        String aliceToken = loginAndGetToken("alice@example.com", DEFAULT_PASSWORD).accessToken();
+        User bob = userRepository.findByEmail("bob@example.com").orElseThrow();
+
+        // Update Alice's profile (attempting to supply Bob's id/email must be ignored)
+        mockMvc.perform(put("/api/v1/users/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "id": "%s",
+                                  "firstName": "  Alice Updated  ",
+                                  "lastName": "  Trader  ",
+                                  "email": "hacked@example.com"
+                                }
+                                """.formatted(bob.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.firstName").value("Alice Updated"))
+                .andExpect(jsonPath("$.lastName").value("Trader"))
+                .andExpect(jsonPath("$.email").value("alice@example.com"))
+                .andExpect(jsonPath("$.passwordHash").doesNotExist());
+
+        User reloadedAlice = userRepository.findByEmail("alice@example.com").orElseThrow();
+        assertEquals("Alice Updated", reloadedAlice.getFirstName());
+        assertEquals("Trader", reloadedAlice.getLastName());
+
+        User reloadedBob = userRepository.findByEmail("bob@example.com").orElseThrow();
+        assertEquals("Bob", reloadedBob.getFirstName());
+        assertEquals("Other", reloadedBob.getLastName());
+
+        // GET /api/v1/users/me returns the updated profile
+        mockMvc.perform(get("/api/v1/users/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.firstName").value("Alice Updated"))
+                .andExpect(jsonPath("$.lastName").value("Trader"));
+
+        // Validation: blank first/last name and >100 chars rejected
+        mockMvc.perform(put("/api/v1/users/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"firstName":"   ","lastName":"Trader"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("firstName"));
+
+        mockMvc.perform(put("/api/v1/users/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"firstName":"Alice","lastName":"%s"}
+                                """.formatted("X".repeat(101))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("lastName"));
+
+        // Unauthenticated request rejected
+        mockMvc.perform(put("/api/v1/users/me")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"firstName":"Alice","lastName":"Trader"}
+                                """))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void changePasswordReencodesPasswordRevokesAllRefreshTokensAndRejectsOldPassword() throws Exception {
+        String newPassword = "NewSecurePassword456!";
+        registerUser("Dana", "Trader", "dana@example.com", DEFAULT_PASSWORD);
+
+        LoginSession session1 = loginAndGetToken("dana@example.com", DEFAULT_PASSWORD);
+        LoginSession session2 = loginAndGetToken("dana@example.com", DEFAULT_PASSWORD);
+
+        // Wrong current password rejected with 400
+        mockMvc.perform(post("/api/v1/auth/change-password")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + session1.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"currentPassword":"WrongPassword999!","newPassword":"%s"}
+                                """.formatted(newPassword)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Current password is incorrect."));
+
+        // Same password rejected with 400
+        mockMvc.perform(post("/api/v1/auth/change-password")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + session1.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"currentPassword":"%s","newPassword":"%s"}
+                                """.formatted(DEFAULT_PASSWORD, DEFAULT_PASSWORD)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("New password must be different from your current password."));
+
+        // Short new password rejected with 400
+        mockMvc.perform(post("/api/v1/auth/change-password")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + session1.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"currentPassword":"%s","newPassword":"short"}
+                                """.formatted(DEFAULT_PASSWORD)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("newPassword"));
+
+        // Unauthenticated request rejected with 401
+        mockMvc.perform(post("/api/v1/auth/change-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"currentPassword":"%s","newPassword":"%s"}
+                                """.formatted(DEFAULT_PASSWORD, newPassword)))
+                .andExpect(status().isUnauthorized());
+
+        // Valid password change succeeds, clears cookie, and revokes ALL active refresh tokens
+        mockMvc.perform(post("/api/v1/auth/change-password")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + session1.accessToken())
+                        .cookie(new Cookie(COOKIE_NAME, session1.refreshToken()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"currentPassword":"%s","newPassword":"%s"}
+                                """.formatted(DEFAULT_PASSWORD, newPassword)))
+                .andExpect(status().isNoContent())
+                .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("Max-Age=0")))
+                .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("HttpOnly")));
+
+        // Verify password hash is BCrypt-encoded and differs from plain text
+        User reloaded = userRepository.findByEmail("dana@example.com").orElseThrow();
+        assertNotEquals(newPassword, reloaded.getPasswordHash());
+        assertTrue(reloaded.getPasswordHash().startsWith("$2"));
+        assertTrue(passwordEncoder.matches(newPassword, reloaded.getPasswordHash()));
+        assertFalse(passwordEncoder.matches(DEFAULT_PASSWORD, reloaded.getPasswordHash()));
+
+        // Both previous refresh tokens must be revoked and rejected
+        assertTrue(refreshTokenRepository.findByTokenHash(sha256Hex(session1.refreshToken())).orElseThrow().isRevoked());
+        assertTrue(refreshTokenRepository.findByTokenHash(sha256Hex(session2.refreshToken())).orElseThrow().isRevoked());
+
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .cookie(new Cookie(COOKIE_NAME, session1.refreshToken())))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .cookie(new Cookie(COOKIE_NAME, session2.refreshToken())))
+                .andExpect(status().isUnauthorized());
+
+        // Old password no longer logs in
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"dana@example.com","password":"%s","rememberMe":false}
+                                """.formatted(DEFAULT_PASSWORD)))
+                .andExpect(status().isUnauthorized());
+
+        // New password logs in successfully
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"dana@example.com","password":"%s","rememberMe":false}
+                                """.formatted(newPassword)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isNotEmpty());
+    }
+
+    private record LoginSession(String accessToken, String refreshToken) {
+    }
+
+    private LoginSession loginAndGetToken(String email, String password) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"%s","password":"%s","rememberMe":true}
+                                """.formatted(email, password)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String accessToken = objectMapper.readTree(result.getResponse().getContentAsString())
+                .get("accessToken").asString();
+        String refreshToken = extractCookieValue(result.getResponse().getHeader(HttpHeaders.SET_COOKIE));
+        return new LoginSession(accessToken, refreshToken);
     }
 
     private void registerUser(String firstName, String lastName, String email, String password) throws Exception {

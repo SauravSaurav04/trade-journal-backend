@@ -105,6 +105,32 @@ public class User {
         this.updatedAt = Instant.now();
     }
 
+    public void updateProfile(String firstName, String lastName) {
+        if (firstName == null || firstName.isBlank()) {
+            throw new IllegalArgumentException("firstName must not be blank.");
+        }
+        if (lastName == null || lastName.isBlank()) {
+            throw new IllegalArgumentException("lastName must not be blank.");
+        }
+        String trimmedFirst = firstName.trim();
+        String trimmedLast = lastName.trim();
+        if (trimmedFirst.length() > 100) {
+            throw new IllegalArgumentException("firstName must not exceed 100 characters.");
+        }
+        if (trimmedLast.length() > 100) {
+            throw new IllegalArgumentException("lastName must not exceed 100 characters.");
+        }
+        this.firstName = trimmedFirst;
+        this.lastName = trimmedLast;
+    }
+
+    public void changePassword(String encodedPasswordHash) {
+        if (encodedPasswordHash == null || encodedPasswordHash.isBlank()) {
+            throw new IllegalArgumentException("passwordHash must not be blank.");
+        }
+        this.passwordHash = encodedPasswordHash;
+    }
+
     public UUID getId() {
         return id;
     }

@@ -1,9 +1,11 @@
 package com.selfedge.controller;
 
 import com.selfedge.dto.auth.AuthResponse;
+import com.selfedge.dto.auth.ChangePasswordRequest;
 import com.selfedge.dto.auth.LoginRequest;
 import com.selfedge.dto.auth.RegisterRequest;
 import com.selfedge.dto.auth.UserResponse;
+import com.selfedge.security.AuthenticatedUser;
 import com.selfedge.security.RefreshTokenCookieService;
 import com.selfedge.service.AuthService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -12,6 +14,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -83,6 +86,19 @@ public class AuthController {
     public ResponseEntity<Void> logout(HttpServletRequest httpRequest) {
         String rawRefreshToken = cookieService.extractRefreshToken(httpRequest).orElse(null);
         authService.logout(rawRefreshToken);
+        ResponseCookie clearedCookie = cookieService.clearRefreshCookie();
+
+        return ResponseEntity.noContent()
+                .header(HttpHeaders.SET_COOKIE, clearedCookie.toString())
+                .build();
+    }
+
+    @PostMapping("/change-password")
+    public ResponseEntity<Void> changePassword(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @Valid @RequestBody ChangePasswordRequest request
+    ) {
+        authService.changePassword(principal.userId(), request);
         ResponseCookie clearedCookie = cookieService.clearRefreshCookie();
 
         return ResponseEntity.noContent()
