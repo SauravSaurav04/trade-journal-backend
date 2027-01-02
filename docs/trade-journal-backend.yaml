@@ -1808,6 +1808,7 @@ components:
       description: Individual closed trade realized net P&L point for the trade-level P&L curve.
       required:
         - id
+        - tradeNumber
         - instrument
         - netPnl
         - closedAt
@@ -1815,6 +1816,12 @@ components:
         id:
           type: string
           format: uuid
+        tradeNumber:
+          type: integer
+          format: int64
+          description: Actual sequential trade number assigned to the trade within its trading account.
+          minimum: 1
+          example: 3
         instrument:
           type: string
           example: EURUSD
