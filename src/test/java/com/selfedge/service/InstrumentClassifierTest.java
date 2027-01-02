@@ -24,6 +24,8 @@ class InstrumentClassifierTest {
         assertEquals(AssetClass.COMMODITY, InstrumentClassifier.classify("GOLD"));
 
         assertEquals(AssetClass.INDEX, InstrumentClassifier.classify("NAS100"));
+        assertEquals(AssetClass.INDEX, InstrumentClassifier.classify("NDX100"));
+        assertEquals(AssetClass.INDEX, InstrumentClassifier.classify("ndx100"));
         assertEquals(AssetClass.INDEX, InstrumentClassifier.classify("US30"));
         assertEquals(AssetClass.INDEX, InstrumentClassifier.classify("NIFTY50"));
 

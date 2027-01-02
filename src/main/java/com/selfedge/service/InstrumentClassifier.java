@@ -41,7 +41,7 @@ public final class InstrumentClassifier {
 
     private static final Set<String> INDEX_SYMBOLS = Set.of(
             "SPX", "SPX500", "SP500", "US500", "SPY",
-            "NDX", "NAS100", "NASDAQ", "US100", "USTEC",
+            "NDX", "NDX100", "NAS100", "NASDAQ", "US100", "USTEC",
             "DJI", "US30", "WS30", "DOW",
             "RUT", "US2000", "VIX", "DXY",
             "DAX", "GER40", "GER30", "DE40",
