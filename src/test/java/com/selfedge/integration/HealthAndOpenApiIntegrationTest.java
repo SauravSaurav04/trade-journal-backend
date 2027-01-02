@@ -143,5 +143,22 @@ class HealthAndOpenApiIntegrationTest {
 		assertNotNull(securitySchemes);
 		assertTrue(securitySchemes.containsKey("bearerAuth"));
 		assertTrue(securitySchemes.containsKey("refreshTokenCookie"));
+
+		// Verify Trading Accounts POST contract exists in centralized YAML
+		Map<String, Object> tradingAccountsPath = (Map<String, Object>) paths.get("/api/v1/trading-accounts");
+		assertNotNull(tradingAccountsPath);
+		assertTrue(tradingAccountsPath.containsKey("get"));
+		Map<String, Object> postAccountOp = (Map<String, Object>) tradingAccountsPath.get("post");
+		assertNotNull(postAccountOp);
+		assertEquals("createTradingAccount", postAccountOp.get("operationId"));
+		Map<String, Object> postResponses = (Map<String, Object>) postAccountOp.get("responses");
+		assertNotNull(postResponses);
+		assertTrue(postResponses.containsKey("201"));
+		assertTrue(postResponses.containsKey("400"));
+		assertTrue(postResponses.containsKey("401"));
+		assertTrue(schemas.containsKey("CreateTradingAccountRequest"));
+		assertTrue(schemas.containsKey("SupportedAccountCurrency"));
+		assertTrue(schemas.containsKey("TradingAccountType"));
+		assertTrue(schemas.containsKey("TradingAccountResponse"));
 	}
 }

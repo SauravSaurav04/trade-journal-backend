@@ -1,13 +1,20 @@
 package com.selfedge.controller;
 
+import com.selfedge.dto.account.CreateTradingAccountRequest;
 import com.selfedge.dto.account.TradingAccountListResponse;
+import com.selfedge.dto.account.TradingAccountResponse;
 import com.selfedge.security.AuthenticatedUser;
 import com.selfedge.service.TradingAccountService;
+import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.net.URI;
 
 @RestController
 @RequestMapping("/api/v1/trading-accounts")
@@ -24,5 +31,19 @@ public class TradingAccountController {
             @AuthenticationPrincipal AuthenticatedUser principal
     ) {
         return ResponseEntity.ok(tradingAccountService.listTradingAccounts(principal.userId()));
+    }
+
+    @PostMapping
+    public ResponseEntity<TradingAccountResponse> createTradingAccount(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @Valid @RequestBody CreateTradingAccountRequest request
+    ) {
+        TradingAccountResponse created = tradingAccountService.createTradingAccount(
+                principal.userId(),
+                request
+        );
+        return ResponseEntity
+                .created(URI.create("/api/v1/trading-accounts/" + created.id()))
+                .body(created);
     }
 }

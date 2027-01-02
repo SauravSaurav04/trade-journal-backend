@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
@@ -40,6 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -260,6 +263,226 @@ class TradingAccountIntegrationTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.status").value(401))
                 .andExpect(jsonPath("$.path").value(ENDPOINT));
+    }
+
+    @Test
+    void createsTradingAccountForAllSupportedTypesAndBothCurrencies() throws Exception {
+        User user = createUser("create-types@accounts-api-test.local");
+        String token = jwtService.generateAccessToken(user);
+
+        List<String[]> cases = List.of(
+                new String[]{"Live USD", "LIVE", "2000", "USD", "2000.0000"},
+                new String[]{"Paper INR", "PAPER", "200000", "INR", "200000.0000"},
+                new String[]{"Funded USD", "FUNDED", "10000.25", " usd ", "10000.2500"},
+                new String[]{"Backtest INR", "BACKTEST", "0", "inr", "0.0000"}
+        );
+
+        for (String[] testCase : cases) {
+            String name = testCase[0];
+            String accountType = testCase[1];
+            String balance = testCase[2];
+            String currency = testCase[3];
+            String expectedFormattedBalance = testCase[4];
+            String expectedCurrency = currency.trim().toUpperCase();
+
+            String payload = """
+                    {
+                      "name": "  %s  ",
+                      "accountType": "%s",
+                      "initialBalance": %s,
+                      "currency": "%s"
+                    }
+                    """.formatted(name, accountType, balance, currency);
+
+            MvcResult result = mockMvc.perform(post(ENDPOINT)
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(payload))
+                    .andExpect(status().isCreated())
+                    .andExpect(header().exists(HttpHeaders.LOCATION))
+                    .andExpect(jsonPath("$.id").isNotEmpty())
+                    .andExpect(jsonPath("$.name").value(name))
+                    .andExpect(jsonPath("$.broker").isEmpty())
+                    .andExpect(jsonPath("$.accountType").value(accountType))
+                    .andExpect(jsonPath("$.currency").value(expectedCurrency))
+                    .andExpect(jsonPath("$.initialBalance").value(expectedFormattedBalance))
+                    .andExpect(jsonPath("$.archived").value(false))
+                    .andExpect(jsonPath("$.createdAt").isNotEmpty())
+                    .andExpect(jsonPath("$.updatedAt").isNotEmpty())
+                    .andExpect(jsonPath("$.nextTradeNumber").doesNotExist())
+                    .andExpect(jsonPath("$.user").doesNotExist())
+                    .andExpect(jsonPath("$.userId").doesNotExist())
+                    .andExpect(jsonPath("$.passwordHash").doesNotExist())
+                    .andReturn();
+
+            JsonNode created = objectMapper.readTree(result.getResponse().getContentAsString());
+            UUID createdId = UUID.fromString(created.get("id").asString());
+            assertEquals(
+                    "/api/v1/trading-accounts/" + createdId,
+                    result.getResponse().getHeader(HttpHeaders.LOCATION)
+            );
+            assertTrue(created.get("initialBalance").isString());
+
+            TradingAccount persisted = tradingAccountRepository.findByIdAndUserId(createdId, user.getId())
+                    .orElseThrow();
+            assertEquals(1L, persisted.getNextTradeNumber());
+            assertFalse(persisted.isArchived());
+            assertEquals(user.getId(), persisted.getUser().getId());
+
+            Integer tradeCount = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM trades WHERE account_id = ?",
+                    Integer.class,
+                    createdId
+            );
+            assertEquals(0, tradeCount);
+        }
+
+        // All 4 accounts should appear via GET
+        mockMvc.perform(get(ENDPOINT)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accounts.length()").value(4));
+    }
+
+    @Test
+    void acceptsMaximumNumeric19Scale4InitialBalanceWithoutRounding() throws Exception {
+        User user = createUser("create-max-precision@accounts-api-test.local");
+        String token = jwtService.generateAccessToken(user);
+
+        String payload = """
+                {
+                  "name": "Max Precision",
+                  "accountType": "LIVE",
+                  "initialBalance": 999999999999999.9999,
+                  "currency": "USD"
+                }
+                """;
+
+        mockMvc.perform(post(ENDPOINT)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.initialBalance").value("999999999999999.9999"));
+    }
+
+    @Test
+    void ignoresClientSuppliedUserIdOnCreateAndEnforcesOwnership() throws Exception {
+        User userA = createUser("create-owner-a@accounts-api-test.local");
+        User userB = createUser("create-owner-b@accounts-api-test.local");
+        String tokenA = jwtService.generateAccessToken(userA);
+        String tokenB = jwtService.generateAccessToken(userB);
+
+        String payload = """
+                {
+                  "name": "Isolated Account",
+                  "accountType": "LIVE",
+                  "initialBalance": 5000,
+                  "currency": "USD",
+                  "userId": "%s"
+                }
+                """.formatted(userB.getId());
+
+        MvcResult result = mockMvc.perform(post(ENDPOINT)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isCreated())
+                .andReturn();
+
+        UUID createdId = UUID.fromString(
+                objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asString()
+        );
+        assertTrue(tradingAccountRepository.existsByIdAndUserId(createdId, userA.getId()));
+        assertFalse(tradingAccountRepository.existsByIdAndUserId(createdId, userB.getId()));
+
+        mockMvc.perform(get(ENDPOINT)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenB))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accounts.length()").value(0));
+    }
+
+    @Test
+    void rejectsInvalidCreatePayloadsWithBadRequest() throws Exception {
+        User user = createUser("create-validation@accounts-api-test.local");
+        String token = jwtService.generateAccessToken(user);
+
+        String tooLongName = "A".repeat(101);
+        List<String> invalidPayloads = List.of(
+                // Missing name
+                """
+                {"accountType":"LIVE","initialBalance":1000,"currency":"USD"}
+                """,
+                // Blank name
+                """
+                {"name":"   ","accountType":"LIVE","initialBalance":1000,"currency":"USD"}
+                """,
+                // Name exceeds 100 chars
+                """
+                {"name":"%s","accountType":"LIVE","initialBalance":1000,"currency":"USD"}
+                """.formatted(tooLongName),
+                // Missing accountType
+                """
+                {"name":"Test","initialBalance":1000,"currency":"USD"}
+                """,
+                // Invalid accountType
+                """
+                {"name":"Test","accountType":"DEMO","initialBalance":1000,"currency":"USD"}
+                """,
+                // Missing initialBalance
+                """
+                {"name":"Test","accountType":"LIVE","currency":"USD"}
+                """,
+                // Negative initialBalance
+                """
+                {"name":"Test","accountType":"LIVE","initialBalance":-1,"currency":"USD"}
+                """,
+                // Excessive decimal precision (> 4 fractional digits)
+                """
+                {"name":"Test","accountType":"LIVE","initialBalance":100.12345,"currency":"USD"}
+                """,
+                // Excessive integer precision (> 15 integer digits)
+                """
+                {"name":"Test","accountType":"LIVE","initialBalance":1000000000000000,"currency":"USD"}
+                """,
+                // Missing currency
+                """
+                {"name":"Test","accountType":"LIVE","initialBalance":1000}
+                """,
+                // Unsupported currency (EUR)
+                """
+                {"name":"Test","accountType":"LIVE","initialBalance":1000,"currency":"EUR"}
+                """,
+                // Unsupported currency (GBP)
+                """
+                {"name":"Test","accountType":"LIVE","initialBalance":1000,"currency":"GBP"}
+                """
+        );
+
+        for (String payload : invalidPayloads) {
+            mockMvc.perform(post(ENDPOINT)
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(payload))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.status").value(400))
+                    .andExpect(jsonPath("$.path").value(ENDPOINT));
+        }
+
+        // Unauthenticated POST must return 401
+        mockMvc.perform(post(ENDPOINT)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Unauth","accountType":"LIVE","initialBalance":1000,"currency":"USD"}
+                                """))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401));
+
+        // No accounts persisted for failed requests
+        mockMvc.perform(get(ENDPOINT)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accounts.length()").value(0));
     }
 
     private User createUser(String email) {
