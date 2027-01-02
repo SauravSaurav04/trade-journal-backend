@@ -140,13 +140,13 @@ public class TradeRepositoryImpl implements TradeRepositoryCustom {
                     : cb.desc(cb.lower(root.get("instrument"))));
             case TRADE_DATE -> {
                 Expression<Instant> tradeDateExpr = cb.coalesce(root.get("closedAt"), root.get("openedAt"));
-                orders.add(isAsc ? cb.asc(tradeDateExpr) : cb.desc(tradeDateExpr));
+                addNullableOrder(cb, orders, tradeDateExpr, sortDir);
             }
             case SIDE -> orders.add(isAsc ? cb.asc(root.get("side")) : cb.desc(root.get("side")));
             case QUANTITY -> orders.add(isAsc ? cb.asc(root.get("quantity")) : cb.desc(root.get("quantity")));
-            case FEES -> orders.add(isAsc ? cb.asc(root.get("fees")) : cb.desc(root.get("fees")));
-            case SWAP_FEE -> orders.add(isAsc ? cb.asc(root.get("swapFee")) : cb.desc(root.get("swapFee")));
-            case ENTRY_PRICE -> orders.add(isAsc ? cb.asc(root.get("entryPrice")) : cb.desc(root.get("entryPrice")));
+            case FEES -> addNullableOrder(cb, orders, root.get("fees"), sortDir);
+            case SWAP_FEE -> addNullableOrder(cb, orders, root.get("swapFee"), sortDir);
+            case ENTRY_PRICE -> addNullableOrder(cb, orders, root.get("entryPrice"), sortDir);
             case EXIT_PRICE -> addNullableOrder(cb, orders, root.get("exitPrice"), sortDir);
             case PLANNED_RISK -> addNullableOrder(cb, orders, root.get("plannedRisk"), sortDir);
             case R_MULTIPLE -> addNullableOrder(cb, orders, root.get("rMultiple"), sortDir);

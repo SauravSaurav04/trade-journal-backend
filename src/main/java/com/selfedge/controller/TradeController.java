@@ -1,6 +1,7 @@
 package com.selfedge.controller;
 
 import com.selfedge.dto.dashboard.DashboardDateRange;
+import com.selfedge.dto.trade.TradeCreateRequest;
 import com.selfedge.dto.trade.TradeDetailResponse;
 import com.selfedge.dto.trade.TradeSortDirection;
 import com.selfedge.dto.trade.TradeSortField;
@@ -22,11 +23,13 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.UUID;
@@ -49,6 +52,15 @@ public class TradeController {
         this.tradeQueryService = tradeQueryService;
         this.tradeCommandService = tradeCommandService;
         this.tradeCsvExportService = tradeCsvExportService;
+    }
+
+    @PostMapping
+    public ResponseEntity<TradeDetailResponse> createTrade(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @Valid @RequestBody TradeCreateRequest request
+    ) {
+        TradeDetailResponse created = tradeCommandService.createTrade(principal.userId(), request);
+        return ResponseEntity.created(URI.create("/api/v1/trades/" + created.id())).body(created);
     }
 
     @GetMapping

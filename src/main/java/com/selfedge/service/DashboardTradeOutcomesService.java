@@ -56,15 +56,16 @@ public class DashboardTradeOutcomesService {
                 : tradeRepository.aggregateClosedSummaryInRange(userId, accountId, period.from(), period.to());
 
         long totalClosedTrades = agg.getTotalClosedTrades();
+        long closedWithPnlCount = agg.getClosedWithPnlCount();
         long wins = agg.getWins();
         long losses = agg.getLosses();
         long breakEven = agg.getBreakEven();
         BigDecimal grossProfit = scaleMoney(agg.getGrossProfit());
         BigDecimal grossLoss = scaleMoney(agg.getGrossLoss());
 
-        String winPercent = calculatePercent(wins, totalClosedTrades);
-        String lossPercent = calculatePercent(losses, totalClosedTrades);
-        String breakEvenPercent = calculatePercent(breakEven, totalClosedTrades);
+        String winPercent = calculatePercent(wins, closedWithPnlCount);
+        String lossPercent = calculatePercent(losses, closedWithPnlCount);
+        String breakEvenPercent = calculatePercent(breakEven, closedWithPnlCount);
 
         String averageWin = wins == 0
                 ? null

@@ -30,6 +30,7 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -173,7 +174,7 @@ class TradeUpdateIntegrationTest {
     }
 
     @Test
-    void closeOpenTradeCalculatesMetricsAndBlocksReopening() throws Exception {
+    void closeOpenTradeDoesNotAutoCalculateMetricsAndBlocksReopening() throws Exception {
         User user = createUser("close-trade");
         TradingAccount account = createAccount(user, "Active", "USD", false);
 
@@ -185,9 +186,7 @@ class TradeUpdateIntegrationTest {
 
         String token = bearerToken(user);
 
-        // Close trade: grossPnl = (2015 - 2000) * 2 = 30.0000
-        // netPnl = 30.0000 - 1.5000 - (-0.5000) = 29.0000
-        // rMultiple = 29.0000 / 20.0000 = 1.4500
+        // V4: Closing an OPEN trade MUST NOT auto-calculate omitted grossPnl, netPnl, or rMultiple.
         mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
                         .header(HttpHeaders.AUTHORIZATION, token)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -203,9 +202,9 @@ class TradeUpdateIntegrationTest {
                 .andExpect(jsonPath("$.exitPrice").value("2015.00000000"))
                 .andExpect(jsonPath("$.closedAt").value("2026-12-11T12:00:00Z"))
                 .andExpect(jsonPath("$.tradeDate").value("2026-12-11T12:00:00Z"))
-                .andExpect(jsonPath("$.grossPnl").value("30.0000"))
-                .andExpect(jsonPath("$.netPnl").value("29.0000"))
-                .andExpect(jsonPath("$.rMultiple").value("1.4500"));
+                .andExpect(jsonPath("$.grossPnl").doesNotExist())
+                .andExpect(jsonPath("$.netPnl").doesNotExist())
+                .andExpect(jsonPath("$.rMultiple").doesNotExist());
 
         // Reopening CLOSED -> OPEN must be rejected with 409 Conflict
         mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
@@ -238,7 +237,7 @@ class TradeUpdateIntegrationTest {
 
         String token = bearerToken(user);
 
-        // Editing unrelated fields (side, exitPrice, swapFee, notes, plannedRisk) MUST NOT overwrite existing P&L / R
+        // D-02: Updating swapFee to 0.7500 while grossPnl (10.00) & fees (1.00) are present auto-recalculates netPnl = 8.2500
         mockMvc.perform(patch(BASE_ENDPOINT + "/" + closed.getId())
                         .header(HttpHeaders.AUTHORIZATION, token)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -255,11 +254,11 @@ class TradeUpdateIntegrationTest {
                 .andExpect(jsonPath("$.side").value("SELL"))
                 .andExpect(jsonPath("$.notes").value("Updated note only"))
                 .andExpect(jsonPath("$.grossPnl").value("10.0000"))
-                .andExpect(jsonPath("$.netPnl").value("9.0000"))
+                .andExpect(jsonPath("$.netPnl").value("8.2500"))
                 .andExpect(jsonPath("$.rMultiple").value("0.9000"))
                 .andExpect(jsonPath("$.plannedRisk").value("0.0000"));
 
-        // Explicitly supply manual grossPnl, netPnl (intentionally != gross - fees - swap), and rMultiple
+        // D-02 Case B mismatch rejected (42.1250 - 1.0000 - 0.7500 = 40.3750 != 38.5000)
         mockMvc.perform(patch(BASE_ENDPOINT + "/" + closed.getId())
                         .header(HttpHeaders.AUTHORIZATION, token)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -270,28 +269,41 @@ class TradeUpdateIntegrationTest {
                                   "rMultiple": "2.7500"
                                 }
                                 """))
+                .andExpect(status().isBadRequest());
+
+        // D-02 Case B match accepted (42.1250 - 1.0000 - 0.7500 = 40.3750)
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + closed.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "grossPnl": "42.1250",
+                                  "netPnl": "40.3750",
+                                  "rMultiple": "2.7500"
+                                }
+                                """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.grossPnl").value("42.1250"))
-                .andExpect(jsonPath("$.netPnl").value("38.5000"))
+                .andExpect(jsonPath("$.netPnl").value("40.3750"))
                 .andExpect(jsonPath("$.rMultiple").value("2.7500"));
 
-        // Editing notes again still preserves the manually entered values verbatim
+        // Editing notes again still preserves the financial values verbatim
         mockMvc.perform(patch(BASE_ENDPOINT + "/" + closed.getId())
                         .header(HttpHeaders.AUTHORIZATION, token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"notes\":\"Second edit\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.grossPnl").value("42.1250"))
-                .andExpect(jsonPath("$.netPnl").value("38.5000"))
+                .andExpect(jsonPath("$.netPnl").value("40.3750"))
                 .andExpect(jsonPath("$.rMultiple").value("2.7500"));
 
-        // Dashboard summary immediately reflects manually persisted netPnl (38.5000)
+        // Dashboard summary immediately reflects netPnl (40.3750)
         mockMvc.perform(get("/api/v1/dashboard/summary")
                         .header(HttpHeaders.AUTHORIZATION, token)
                         .param("accountId", account.getId().toString())
                         .param("dateRange", "ALL_TIME"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.netPnl").value("38.5000"))
+                .andExpect(jsonPath("$.netPnl").value("40.3750"))
                 .andExpect(jsonPath("$.grossPnl").value("42.1250"))
                 .andExpect(jsonPath("$.totalSwapFees").value("0.7500"));
 
@@ -303,7 +315,7 @@ class TradeUpdateIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.rMultiple").doesNotExist())
                 .andExpect(jsonPath("$.grossPnl").value("42.1250"))
-                .andExpect(jsonPath("$.netPnl").value("38.5000"));
+                .andExpect(jsonPath("$.netPnl").value("40.3750"));
     }
 
     @Test
@@ -431,6 +443,7 @@ class TradeUpdateIntegrationTest {
         );
         String token = bearerToken(user);
 
+        // D-02 Case B mismatch rejected (50.00 - 1.50 - (-0.50) = 49.00 != 48.25)
         mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
                         .header(HttpHeaders.AUTHORIZATION, token)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -444,10 +457,26 @@ class TradeUpdateIntegrationTest {
                                   "rMultiple": "2.4125"
                                 }
                                 """))
+                .andExpect(status().isBadRequest());
+
+        // D-02 Case B exact match accepted
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + trade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "status": "CLOSED",
+                                  "exitPrice": "2015.00",
+                                  "closedAt": "2026-12-11T12:00:00Z",
+                                  "grossPnl": "50.0000",
+                                  "netPnl": "49.0000",
+                                  "rMultiple": "2.4125"
+                                }
+                                """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CLOSED"))
                 .andExpect(jsonPath("$.grossPnl").value("50.0000"))
-                .andExpect(jsonPath("$.netPnl").value("48.2500"))
+                .andExpect(jsonPath("$.netPnl").value("49.0000"))
                 .andExpect(jsonPath("$.rMultiple").value("2.4125"));
     }
 
@@ -487,17 +516,27 @@ class TradeUpdateIntegrationTest {
                         .content("{\"rMultiple\":\"1.5000\"}"))
                 .andExpect(status().isBadRequest());
 
-        // CLOSED trade rejects null grossPnl / netPnl
+        // V4: CLOSED trade allows clearing grossPnl / netPnl / entryPrice / openedAt / fees / swapFee via explicit null
         mockMvc.perform(patch(BASE_ENDPOINT + "/" + closedTrade.getId())
                         .header(HttpHeaders.AUTHORIZATION, token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"grossPnl\":null}"))
-                .andExpect(status().isBadRequest());
-        mockMvc.perform(patch(BASE_ENDPOINT + "/" + closedTrade.getId())
-                        .header(HttpHeaders.AUTHORIZATION, token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"netPnl\":null}"))
-                .andExpect(status().isBadRequest());
+                        .content("""
+                                {
+                                  "entryPrice": null,
+                                  "openedAt": null,
+                                  "fees": null,
+                                  "swapFee": null,
+                                  "grossPnl": null,
+                                  "netPnl": null
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.entryPrice").doesNotExist())
+                .andExpect(jsonPath("$.openedAt").doesNotExist())
+                .andExpect(jsonPath("$.fees").doesNotExist())
+                .andExpect(jsonPath("$.swapFee").doesNotExist())
+                .andExpect(jsonPath("$.grossPnl").doesNotExist())
+                .andExpect(jsonPath("$.netPnl").doesNotExist());
 
         // Scale > 4 rejected
         mockMvc.perform(patch(BASE_ENDPOINT + "/" + closedTrade.getId())
@@ -583,13 +622,6 @@ class TradeUpdateIntegrationTest {
                         .content("{\"exitPrice\":\"1.0700\"}"))
                 .andExpect(status().isBadRequest());
 
-        // Closing without exitPrice/closedAt
-        mockMvc.perform(patch(BASE_ENDPOINT + "/" + openTrade.getId())
-                        .header(HttpHeaders.AUTHORIZATION, token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"status\":\"CLOSED\"}"))
-                .andExpect(status().isBadRequest());
-
         // closedAt earlier than openedAt
         mockMvc.perform(patch(BASE_ENDPOINT + "/" + openTrade.getId())
                         .header(HttpHeaders.AUTHORIZATION, token)
@@ -609,6 +641,19 @@ class TradeUpdateIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"entryPrice\":\"999999999999.00000000\"}"))
                 .andExpect(status().isBadRequest());
+
+        // V4 rule: OPEN -> CLOSED with all five closing fields omitted is valid and leaves them NULL
+        mockMvc.perform(patch(BASE_ENDPOINT + "/" + openTrade.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"CLOSED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CLOSED"))
+                .andExpect(jsonPath("$.exitPrice").value(nullValue()))
+                .andExpect(jsonPath("$.closedAt").value(nullValue()))
+                .andExpect(jsonPath("$.grossPnl").value(nullValue()))
+                .andExpect(jsonPath("$.netPnl").value(nullValue()))
+                .andExpect(jsonPath("$.rMultiple").value(nullValue()));
     }
 
     @Test
