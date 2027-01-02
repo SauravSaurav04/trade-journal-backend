@@ -86,7 +86,7 @@ public class Trade {
     @Column(name = "status", nullable = false, length = 16)
     private TradeStatus status;
 
-    @Column(name = "entry_price", nullable = false, precision = 19, scale = 8)
+    @Column(name = "entry_price", precision = 19, scale = 8)
     private BigDecimal entryPrice;
 
     @Column(name = "exit_price", precision = 19, scale = 8)
@@ -101,15 +101,16 @@ public class Trade {
     @Column(name = "take_profit", precision = 19, scale = 8)
     private BigDecimal takeProfit;
 
-    @Column(name = "fees", nullable = false, precision = 19, scale = 4)
-    private BigDecimal fees = ZERO_AMOUNT;
+    @Column(name = "fees", precision = 19, scale = 4)
+    private BigDecimal fees;
 
     /**
      * Overnight financing / swap adjustment in account currency.
      * Positive values represent a charge; negative values represent a credit.
+     * {@code null} indicates not provided (distinct from explicit zero).
      */
-    @Column(name = "swap_fee", nullable = false, precision = 19, scale = 4)
-    private BigDecimal swapFee = ZERO_AMOUNT;
+    @Column(name = "swap_fee", precision = 19, scale = 4)
+    private BigDecimal swapFee;
 
     @Column(name = "gross_pnl", precision = 19, scale = 4)
     private BigDecimal grossPnl;
@@ -123,7 +124,7 @@ public class Trade {
     @Column(name = "r_multiple", precision = 10, scale = 4)
     private BigDecimal rMultiple;
 
-    @Column(name = "opened_at", nullable = false)
+    @Column(name = "opened_at")
     private Instant openedAt;
 
     @Column(name = "closed_at")
@@ -179,29 +180,41 @@ public class Trade {
         if (side == null) {
             throw new IllegalArgumentException("side must not be null.");
         }
-        BigDecimal normalizedEntryPrice = normalizeScale(entryPrice, PRICE_QUANTITY_SCALE);
-        requirePositive(normalizedEntryPrice, "entryPrice");
-        BigDecimal normalizedQuantity = normalizeScale(quantity, PRICE_QUANTITY_SCALE);
+        BigDecimal normalizedEntryPrice = validateAndNormalizeScale(entryPrice, PRICE_QUANTITY_SCALE, "entryPrice");
+        if (normalizedEntryPrice != null) {
+            requirePositive(normalizedEntryPrice, "entryPrice");
+            requireWithinRange(normalizedEntryPrice, MAX_PRICE_QUANTITY_ABS, "entryPrice", "NUMERIC(19,8)");
+        }
+        BigDecimal normalizedQuantity = validateAndNormalizeScale(quantity, PRICE_QUANTITY_SCALE, "quantity");
         requirePositive(normalizedQuantity, "quantity");
-        BigDecimal normalizedStopLoss = normalizeScale(stopLoss, PRICE_QUANTITY_SCALE);
+        requireWithinRange(normalizedQuantity, MAX_PRICE_QUANTITY_ABS, "quantity", "NUMERIC(19,8)");
+        BigDecimal normalizedStopLoss = validateAndNormalizeScale(stopLoss, PRICE_QUANTITY_SCALE, "stopLoss");
         if (normalizedStopLoss != null) {
             requirePositive(normalizedStopLoss, "stopLoss");
+            requireWithinRange(normalizedStopLoss, MAX_PRICE_QUANTITY_ABS, "stopLoss", "NUMERIC(19,8)");
         }
-        BigDecimal normalizedTakeProfit = normalizeScale(takeProfit, PRICE_QUANTITY_SCALE);
+        BigDecimal normalizedTakeProfit = validateAndNormalizeScale(takeProfit, PRICE_QUANTITY_SCALE, "takeProfit");
         if (normalizedTakeProfit != null) {
             requirePositive(normalizedTakeProfit, "takeProfit");
+            requireWithinRange(normalizedTakeProfit, MAX_PRICE_QUANTITY_ABS, "takeProfit", "NUMERIC(19,8)");
         }
-        BigDecimal resolvedFees = fees != null ? normalizeScale(fees, MONEY_SCALE) : ZERO_AMOUNT;
-        if (resolvedFees.signum() < 0) {
-            throw new IllegalArgumentException("fees must not be negative.");
+        BigDecimal resolvedFees = validateAndNormalizeScale(fees, MONEY_SCALE, "fees");
+        if (resolvedFees != null) {
+            if (resolvedFees.signum() < 0) {
+                throw new IllegalArgumentException("fees must not be negative.");
+            }
+            requireWithinRange(resolvedFees, MAX_MONEY_ABS, "fees", "NUMERIC(19,4)");
         }
-        BigDecimal resolvedSwapFee = swapFee != null ? normalizeScale(swapFee, MONEY_SCALE) : ZERO_AMOUNT;
-        BigDecimal normalizedPlannedRisk = normalizeScale(plannedRisk, MONEY_SCALE);
-        if (normalizedPlannedRisk != null && normalizedPlannedRisk.signum() < 0) {
-            throw new IllegalArgumentException("plannedRisk must not be negative.");
+        BigDecimal resolvedSwapFee = validateAndNormalizeScale(swapFee, MONEY_SCALE, "swapFee");
+        if (resolvedSwapFee != null) {
+            requireWithinRange(resolvedSwapFee, MAX_MONEY_ABS, "swapFee", "NUMERIC(19,4)");
         }
-        if (openedAt == null) {
-            throw new IllegalArgumentException("openedAt must not be null.");
+        BigDecimal normalizedPlannedRisk = validateAndNormalizeScale(plannedRisk, MONEY_SCALE, "plannedRisk");
+        if (normalizedPlannedRisk != null) {
+            if (normalizedPlannedRisk.signum() < 0) {
+                throw new IllegalArgumentException("plannedRisk must not be negative.");
+            }
+            requireWithinRange(normalizedPlannedRisk, MAX_MONEY_ABS, "plannedRisk", "NUMERIC(19,4)");
         }
 
         this.user = user;
@@ -271,12 +284,6 @@ public class Trade {
     @PrePersist
     void onCreate() {
         Instant now = Instant.now();
-        if (this.fees == null) {
-            this.fees = ZERO_AMOUNT;
-        }
-        if (this.swapFee == null) {
-            this.swapFee = ZERO_AMOUNT;
-        }
         if (this.status == TradeStatus.OPEN) {
             this.exitPrice = null;
             this.closedAt = null;
@@ -321,13 +328,16 @@ public class Trade {
         if (this.status == TradeStatus.CLOSED) {
             throw new IllegalStateException("Trade is already closed.");
         }
-        BigDecimal normalizedExitPrice = normalizeScale(exitPrice, PRICE_QUANTITY_SCALE);
+        if (this.entryPrice == null) {
+            throw new IllegalStateException("Formula-based close requires entryPrice to be set.");
+        }
+        BigDecimal normalizedExitPrice = validateAndNormalizeScale(exitPrice, PRICE_QUANTITY_SCALE, "exitPrice");
         requirePositive(normalizedExitPrice, "exitPrice");
         requireWithinRange(normalizedExitPrice, MAX_PRICE_QUANTITY_ABS, "exitPrice", "NUMERIC(19,8)");
         if (closedAt == null) {
             throw new IllegalArgumentException("closedAt must not be null.");
         }
-        if (closedAt.isBefore(this.openedAt)) {
+        if (this.openedAt != null && closedAt.isBefore(this.openedAt)) {
             throw new IllegalArgumentException("closedAt must not be earlier than openedAt.");
         }
 
@@ -350,18 +360,113 @@ public class Trade {
     }
 
     /**
+     * Authoritative hybrid Net P&amp;L resolver shared across trade creation and update.
+     *
+     * <p>Rules for {@code CLOSED} trades:
+     * <ul>
+     *   <li>Case A: When {@code grossPnl}, {@code fees}, and {@code swapFee} are all non-null
+     *       and {@code suppliedNetPnl} is {@code null}, returns {@code grossPnl - fees - swapFee}.</li>
+     *   <li>Case B: When all four values are non-null, validates exact decimal equality against
+     *       {@code grossPnl - fees - swapFee} and rejects mismatches.</li>
+     *   <li>Case C/D: When any of the three inputs is {@code null}, returns {@code suppliedNetPnl}
+     *       verbatim (including {@code null}).</li>
+     * </ul>
+     */
+    public static BigDecimal resolveHybridNetPnl(
+            BigDecimal grossPnl,
+            BigDecimal fees,
+            BigDecimal swapFee,
+            BigDecimal suppliedNetPnl
+    ) {
+        if (grossPnl == null || fees == null || swapFee == null) {
+            return suppliedNetPnl;
+        }
+        BigDecimal expectedNetPnl = grossPnl
+                .subtract(fees)
+                .subtract(swapFee)
+                .setScale(MONEY_SCALE, RoundingMode.UNNECESSARY);
+        requireWithinRange(expectedNetPnl, MAX_MONEY_ABS, "netPnl", "NUMERIC(19,4)");
+        if (suppliedNetPnl == null) {
+            return expectedNetPnl;
+        }
+        if (suppliedNetPnl.compareTo(expectedNetPnl) != 0) {
+            throw new IllegalArgumentException(
+                    "netPnl must equal grossPnl - fees - swapFee (expected "
+                            + expectedNetPnl.toPlainString()
+                            + ")."
+            );
+        }
+        return suppliedNetPnl;
+    }
+
+    /**
+     * Closes this trade using explicitly user-supplied values and applies the authoritative
+     * hybrid Net P&amp;L rule when {@code grossPnl}, {@code fees}, and {@code swapFee} are
+     * all non-null.
+     */
+    public void closeWithManualMetrics(
+            BigDecimal exitPrice,
+            Instant closedAt,
+            BigDecimal manualGrossPnl,
+            BigDecimal manualNetPnl,
+            BigDecimal manualRMultiple
+    ) {
+        if (this.status == TradeStatus.CLOSED) {
+            throw new IllegalStateException("Trade is already closed.");
+        }
+        BigDecimal normalizedExitPrice = validateAndNormalizeScale(exitPrice, PRICE_QUANTITY_SCALE, "exitPrice");
+        if (normalizedExitPrice != null) {
+            requirePositive(normalizedExitPrice, "exitPrice");
+            requireWithinRange(normalizedExitPrice, MAX_PRICE_QUANTITY_ABS, "exitPrice", "NUMERIC(19,8)");
+        }
+        if (this.openedAt != null && closedAt != null && closedAt.isBefore(this.openedAt)) {
+            throw new IllegalArgumentException("closedAt must not be earlier than openedAt.");
+        }
+
+        BigDecimal normalizedGrossPnl = validateAndNormalizeScale(manualGrossPnl, MONEY_SCALE, "grossPnl");
+        if (normalizedGrossPnl != null) {
+            requireWithinRange(normalizedGrossPnl, MAX_MONEY_ABS, "grossPnl", "NUMERIC(19,4)");
+        }
+
+        BigDecimal normalizedNetPnl = validateAndNormalizeScale(manualNetPnl, MONEY_SCALE, "netPnl");
+        if (normalizedNetPnl != null) {
+            requireWithinRange(normalizedNetPnl, MAX_MONEY_ABS, "netPnl", "NUMERIC(19,4)");
+        }
+        BigDecimal resolvedNetPnl = resolveHybridNetPnl(
+                normalizedGrossPnl,
+                this.fees,
+                this.swapFee,
+                normalizedNetPnl
+        );
+
+        BigDecimal normalizedRMultiple = validateAndNormalizeScale(manualRMultiple, R_MULTIPLE_SCALE, "rMultiple");
+        if (normalizedRMultiple != null) {
+            requireWithinRange(normalizedRMultiple, MAX_R_MULTIPLE_ABS, "rMultiple", "NUMERIC(10,4)");
+        }
+
+        this.status = TradeStatus.CLOSED;
+        this.exitPrice = normalizedExitPrice;
+        this.closedAt = closedAt;
+        this.grossPnl = normalizedGrossPnl;
+        this.netPnl = resolvedNetPnl;
+        this.rMultiple = normalizedRMultiple;
+    }
+
+    /**
      * Updates editable fields of this trade while preserving database constraints, immutable
      * identity fields ({@code id}, {@code user}, {@code tradeNumber}), and the strict one-way
      * lifecycle ({@code OPEN -> CLOSED}).
      *
-     * <p>Manual P&amp;L / R Multiple semantics for {@code CLOSED} trades:
+     * <p>V4 semantics:
      * <ul>
-     *   <li>If {@code status} is already {@code CLOSED}, omitted realized metrics preserve their
-     *       existing persisted values (never silently overwritten).</li>
-     *   <li>If transitioning {@code OPEN -> CLOSED}, omitted realized metrics are initialized using
-     *       {@link #calculateRealizedMetrics}.</li>
-     *   <li>Explicitly supplied {@code grossPnl}, {@code netPnl}, or {@code rMultiple} values are
-     *       validated and persisted verbatim.</li>
+     *   <li>{@code entryPrice}, {@code openedAt}, {@code fees}, and {@code swapFee} are nullable;
+     *       {@code null} is preserved as {@code null} (never coerced to zero).</li>
+     *   <li>For {@code OPEN} trades, all five closing fields must be {@code null}.</li>
+     *   <li>For {@code CLOSED} trades, all five closing fields are independently optional.</li>
+     *   <li>No automatic P&amp;L or R Multiple calculation runs on {@code OPEN -> CLOSED};
+     *       omitted fields remain {@code null} and explicitly supplied values persist verbatim.</li>
+     *   <li>On {@code CLOSED -> CLOSED}, omitted realized metrics preserve their existing values
+     *       and explicit {@code null} clears them.</li>
      * </ul>
      */
     public void updateDetails(
@@ -401,48 +506,47 @@ public class Trade {
             throw new IllegalArgumentException("side must not be null.");
         }
 
-        BigDecimal normalizedEntryPrice = normalizeScale(entryPrice, PRICE_QUANTITY_SCALE);
-        requirePositive(normalizedEntryPrice, "entryPrice");
-        requireWithinRange(normalizedEntryPrice, MAX_PRICE_QUANTITY_ABS, "entryPrice", "NUMERIC(19,8)");
+        BigDecimal normalizedEntryPrice = validateAndNormalizeScale(entryPrice, PRICE_QUANTITY_SCALE, "entryPrice");
+        if (normalizedEntryPrice != null) {
+            requirePositive(normalizedEntryPrice, "entryPrice");
+            requireWithinRange(normalizedEntryPrice, MAX_PRICE_QUANTITY_ABS, "entryPrice", "NUMERIC(19,8)");
+        }
 
-        BigDecimal normalizedQuantity = normalizeScale(quantity, PRICE_QUANTITY_SCALE);
+        BigDecimal normalizedQuantity = validateAndNormalizeScale(quantity, PRICE_QUANTITY_SCALE, "quantity");
         requirePositive(normalizedQuantity, "quantity");
         requireWithinRange(normalizedQuantity, MAX_PRICE_QUANTITY_ABS, "quantity", "NUMERIC(19,8)");
 
-        BigDecimal normalizedStopLoss = normalizeScale(stopLoss, PRICE_QUANTITY_SCALE);
+        BigDecimal normalizedStopLoss = validateAndNormalizeScale(stopLoss, PRICE_QUANTITY_SCALE, "stopLoss");
         if (normalizedStopLoss != null) {
             requirePositive(normalizedStopLoss, "stopLoss");
             requireWithinRange(normalizedStopLoss, MAX_PRICE_QUANTITY_ABS, "stopLoss", "NUMERIC(19,8)");
         }
 
-        BigDecimal normalizedTakeProfit = normalizeScale(takeProfit, PRICE_QUANTITY_SCALE);
+        BigDecimal normalizedTakeProfit = validateAndNormalizeScale(takeProfit, PRICE_QUANTITY_SCALE, "takeProfit");
         if (normalizedTakeProfit != null) {
             requirePositive(normalizedTakeProfit, "takeProfit");
             requireWithinRange(normalizedTakeProfit, MAX_PRICE_QUANTITY_ABS, "takeProfit", "NUMERIC(19,8)");
         }
 
-        BigDecimal normalizedFees = normalizeScale(fees, MONEY_SCALE);
-        if (normalizedFees == null || normalizedFees.signum() < 0) {
-            throw new IllegalArgumentException("fees must not be negative.");
+        BigDecimal normalizedFees = validateAndNormalizeScale(fees, MONEY_SCALE, "fees");
+        if (normalizedFees != null) {
+            if (normalizedFees.signum() < 0) {
+                throw new IllegalArgumentException("fees must not be negative.");
+            }
+            requireWithinRange(normalizedFees, MAX_MONEY_ABS, "fees", "NUMERIC(19,4)");
         }
-        requireWithinRange(normalizedFees, MAX_MONEY_ABS, "fees", "NUMERIC(19,4)");
 
-        BigDecimal normalizedSwapFee = normalizeScale(swapFee, MONEY_SCALE);
-        if (normalizedSwapFee == null) {
-            throw new IllegalArgumentException("swapFee must not be null.");
+        BigDecimal normalizedSwapFee = validateAndNormalizeScale(swapFee, MONEY_SCALE, "swapFee");
+        if (normalizedSwapFee != null) {
+            requireWithinRange(normalizedSwapFee, MAX_MONEY_ABS, "swapFee", "NUMERIC(19,4)");
         }
-        requireWithinRange(normalizedSwapFee, MAX_MONEY_ABS, "swapFee", "NUMERIC(19,4)");
 
-        BigDecimal normalizedPlannedRisk = normalizeScale(plannedRisk, MONEY_SCALE);
+        BigDecimal normalizedPlannedRisk = validateAndNormalizeScale(plannedRisk, MONEY_SCALE, "plannedRisk");
         if (normalizedPlannedRisk != null) {
             if (normalizedPlannedRisk.signum() < 0) {
                 throw new IllegalArgumentException("plannedRisk must not be negative.");
             }
             requireWithinRange(normalizedPlannedRisk, MAX_MONEY_ABS, "plannedRisk", "NUMERIC(19,4)");
-        }
-
-        if (openedAt == null) {
-            throw new IllegalArgumentException("openedAt must not be null.");
         }
 
         if (targetStatus == TradeStatus.OPEN) {
@@ -482,69 +586,59 @@ public class Trade {
             return;
         }
 
-        BigDecimal normalizedExitPrice = normalizeScale(exitPrice, PRICE_QUANTITY_SCALE);
-        requirePositive(normalizedExitPrice, "exitPrice");
-        requireWithinRange(normalizedExitPrice, MAX_PRICE_QUANTITY_ABS, "exitPrice", "NUMERIC(19,8)");
-        if (closedAt == null) {
-            throw new IllegalArgumentException("closedAt is required when status is CLOSED.");
+        BigDecimal normalizedExitPrice = validateAndNormalizeScale(exitPrice, PRICE_QUANTITY_SCALE, "exitPrice");
+        if (normalizedExitPrice != null) {
+            requirePositive(normalizedExitPrice, "exitPrice");
+            requireWithinRange(normalizedExitPrice, MAX_PRICE_QUANTITY_ABS, "exitPrice", "NUMERIC(19,8)");
         }
-        if (closedAt.isBefore(openedAt)) {
+        if (openedAt != null && closedAt != null && closedAt.isBefore(openedAt)) {
             throw new IllegalArgumentException("closedAt must not be earlier than openedAt.");
         }
 
         boolean wasOpen = this.status == TradeStatus.OPEN;
-        RealizedMetrics defaultMetrics = wasOpen
-                && (!grossPnlSpecified || !netPnlSpecified || !rMultipleSpecified)
-                ? calculateRealizedMetrics(
-                        side,
-                        normalizedEntryPrice,
-                        normalizedExitPrice,
-                        normalizedQuantity,
-                        normalizedFees,
-                        normalizedSwapFee,
-                        normalizedPlannedRisk
-                )
-                : null;
 
         BigDecimal nextGrossPnl;
         if (grossPnlSpecified) {
-            if (requestedGrossPnl == null) {
-                throw new IllegalArgumentException("grossPnl must not be null for CLOSED trades.");
+            nextGrossPnl = validateAndNormalizeScale(requestedGrossPnl, MONEY_SCALE, "grossPnl");
+            if (nextGrossPnl != null) {
+                requireWithinRange(nextGrossPnl, MAX_MONEY_ABS, "grossPnl", "NUMERIC(19,4)");
             }
-            requireMaxScale(requestedGrossPnl, MONEY_SCALE, "grossPnl");
-            nextGrossPnl = normalizeScale(requestedGrossPnl, MONEY_SCALE);
-            requireWithinRange(nextGrossPnl, MAX_MONEY_ABS, "grossPnl", "NUMERIC(19,4)");
         } else if (wasOpen) {
-            nextGrossPnl = defaultMetrics.grossPnl();
+            nextGrossPnl = null;
         } else {
             nextGrossPnl = this.grossPnl;
         }
 
+        boolean financialInputsChanged = wasOpen
+                || grossPnlSpecified
+                || netPnlSpecified
+                || !decimalsEqual(normalizedFees, this.fees)
+                || !decimalsEqual(normalizedSwapFee, this.swapFee);
+
         BigDecimal nextNetPnl;
         if (netPnlSpecified) {
-            if (requestedNetPnl == null) {
-                throw new IllegalArgumentException("netPnl must not be null for CLOSED trades.");
+            BigDecimal candidate = validateAndNormalizeScale(requestedNetPnl, MONEY_SCALE, "netPnl");
+            if (candidate != null) {
+                requireWithinRange(candidate, MAX_MONEY_ABS, "netPnl", "NUMERIC(19,4)");
             }
-            requireMaxScale(requestedNetPnl, MONEY_SCALE, "netPnl");
-            nextNetPnl = normalizeScale(requestedNetPnl, MONEY_SCALE);
-            requireWithinRange(nextNetPnl, MAX_MONEY_ABS, "netPnl", "NUMERIC(19,4)");
+            nextNetPnl = resolveHybridNetPnl(nextGrossPnl, normalizedFees, normalizedSwapFee, candidate);
         } else if (wasOpen) {
-            nextNetPnl = defaultMetrics.netPnl();
+            nextNetPnl = resolveHybridNetPnl(nextGrossPnl, normalizedFees, normalizedSwapFee, null);
+        } else if (financialInputsChanged && nextGrossPnl != null && normalizedFees != null && normalizedSwapFee != null) {
+            // Case A: all 3 inputs now present and netPnl was omitted -> auto-recalculate
+            nextNetPnl = resolveHybridNetPnl(nextGrossPnl, normalizedFees, normalizedSwapFee, null);
         } else {
             nextNetPnl = this.netPnl;
         }
 
         BigDecimal nextRMultiple;
         if (rMultipleSpecified) {
-            if (requestedRMultiple == null) {
-                nextRMultiple = null;
-            } else {
-                requireMaxScale(requestedRMultiple, R_MULTIPLE_SCALE, "rMultiple");
-                nextRMultiple = normalizeScale(requestedRMultiple, R_MULTIPLE_SCALE);
+            nextRMultiple = validateAndNormalizeScale(requestedRMultiple, R_MULTIPLE_SCALE, "rMultiple");
+            if (nextRMultiple != null) {
                 requireWithinRange(nextRMultiple, MAX_R_MULTIPLE_ABS, "rMultiple", "NUMERIC(10,4)");
             }
         } else if (wasOpen) {
-            nextRMultiple = defaultMetrics.rMultiple();
+            nextRMultiple = null;
         } else {
             nextRMultiple = this.rMultiple;
         }
@@ -567,6 +661,24 @@ public class Trade {
         this.openedAt = openedAt;
         this.closedAt = closedAt;
         this.notes = notes;
+    }
+
+    private static boolean decimalsEqual(BigDecimal a, BigDecimal b) {
+        if (a == null && b == null) {
+            return true;
+        }
+        if (a == null || b == null) {
+            return false;
+        }
+        return a.compareTo(b) == 0;
+    }
+
+    private static BigDecimal validateAndNormalizeScale(BigDecimal value, int maxScale, String fieldName) {
+        if (value == null) {
+            return null;
+        }
+        requireMaxScale(value, maxScale, fieldName);
+        return value.setScale(maxScale, RoundingMode.UNNECESSARY);
     }
 
     private static void requireMaxScale(BigDecimal value, int maxScale, String fieldName) {

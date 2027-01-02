@@ -280,20 +280,42 @@ class TradingDomainIntegrationTest {
                 user, "Scale Account", null, TradingAccountType.LIVE, "USD", new BigDecimal("10000")
         ));
 
-        // Values that round to 0.00000000 at scale 8 must be rejected
+        // Excess non-zero decimal precision must be strictly rejected (no silent HALF_UP rounding)
         assertThrows(IllegalArgumentException.class, () ->
                 new Trade(user, account, null, 1L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
                         new BigDecimal("0.000000004"), BigDecimal.ONE, null, null, null, null, null, T0, null));
+        assertThrows(IllegalArgumentException.class, () ->
+                new Trade(user, account, null, 1L, "EUR/USD", AssetClass.FOREX, TradeSide.BUY,
+                        new BigDecimal("100.000000005"), BigDecimal.ONE, null, null, null, null, null, T0, null));
+        assertThrows(IllegalArgumentException.class, () ->
+                new Trade(user, account, null, 1L, "EUR/USD", AssetClass.FOREX, TradeSide.BUY,
+                        BigDecimal.TEN, new BigDecimal("10.000000004"), null, null, null, null, null, T0, null));
+        assertThrows(IllegalArgumentException.class, () ->
+                new Trade(user, account, null, 1L, "EUR/USD", AssetClass.FOREX, TradeSide.BUY,
+                        BigDecimal.TEN, BigDecimal.ONE, new BigDecimal("99.000000005"), null, null, null, null, T0, null));
+        assertThrows(IllegalArgumentException.class, () ->
+                new Trade(user, account, null, 1L, "EUR/USD", AssetClass.FOREX, TradeSide.BUY,
+                        BigDecimal.TEN, BigDecimal.ONE, null, new BigDecimal("105.000000005"), null, null, null, T0, null));
+        assertThrows(IllegalArgumentException.class, () ->
+                new Trade(user, account, null, 1L, "EUR/USD", AssetClass.FOREX, TradeSide.BUY,
+                        BigDecimal.TEN, BigDecimal.ONE, null, null, new BigDecimal("1.23456"), null, null, T0, null));
+        assertThrows(IllegalArgumentException.class, () ->
+                new Trade(user, account, null, 1L, "EUR/USD", AssetClass.FOREX, TradeSide.BUY,
+                        BigDecimal.TEN, BigDecimal.ONE, null, null, null, new BigDecimal("-0.55555"), null, T0, null));
+        assertThrows(IllegalArgumentException.class, () ->
+                new Trade(user, account, null, 1L, "EUR/USD", AssetClass.FOREX, TradeSide.BUY,
+                        BigDecimal.TEN, BigDecimal.ONE, null, null, null, null, new BigDecimal("50.00005"), T0, null));
 
+        // Exact max-scale values and trailing zeros beyond scale are accepted verbatim
         Trade trade = new Trade(
                 user, account, null, 1L, "EUR/USD", AssetClass.FOREX, TradeSide.BUY,
-                new BigDecimal("100.000000005"), // -> 100.00000001
-                new BigDecimal("10.000000004"),  // -> 10.00000000
-                new BigDecimal("99.000000005"),  // -> 99.00000001
-                new BigDecimal("105.000000005"), // -> 105.00000001
-                new BigDecimal("1.23456"),       // -> 1.2346
-                new BigDecimal("-0.55555"),      // -> -0.5556
-                new BigDecimal("50.00005"),      // -> 50.0001
+                new BigDecimal("100.00000001"),
+                new BigDecimal("10.000000000"),
+                new BigDecimal("99.00000001"),
+                new BigDecimal("105.000000010"),
+                new BigDecimal("1.2346"),
+                new BigDecimal("-0.5556"),
+                new BigDecimal("50.00010"),
                 T0, null
         );
         assertEquals(new BigDecimal("100.00000001"), trade.getEntryPrice());
@@ -304,16 +326,18 @@ class TradingDomainIntegrationTest {
         assertEquals(new BigDecimal("-0.5556"), trade.getSwapFee());
         assertEquals(new BigDecimal("50.0001"), trade.getPlannedRisk());
 
-        // exitPrice that rounds to zero at scale 8 is rejected
+        // exitPrice with excess decimal digits is strictly rejected
         assertThrows(IllegalArgumentException.class, () ->
                 trade.close(new BigDecimal("0.000000004"), T1));
+        assertThrows(IllegalArgumentException.class, () ->
+                trade.close(new BigDecimal("102.000000005"), T1));
         assertEquals(TradeStatus.OPEN, trade.getStatus());
 
-        // exitPrice 102.000000005 -> 102.00000001
+        // Legacy formula close accepts exact-scale / trailing-zero exitPrice and keeps DB consistency
         // gross = (102.00000001 - 100.00000001) * 10 = 20.0000
         // net = 20.0000 - 1.2346 - (-0.5556) = 19.3210
         // rMultiple = 19.3210 / 50.0001 = 0.386419... -> 0.3864
-        trade.close(new BigDecimal("102.000000005"), T1);
+        trade.close(new BigDecimal("102.000000010"), T1);
         assertEquals(new BigDecimal("102.00000001"), trade.getExitPrice());
         assertEquals(new BigDecimal("20.0000"), trade.getGrossPnl());
         assertEquals(new BigDecimal("19.3210"), trade.getNetPnl());
@@ -464,8 +488,8 @@ class TradingDomainIntegrationTest {
                 new BigDecimal("500"), BigDecimal.ONE,
                 null, null, null, null, null, T0, null
         );
-        assertEquals(new BigDecimal("0.0000"), trade.getFees());
-        assertEquals(new BigDecimal("0.0000"), trade.getSwapFee());
+        assertNull(trade.getFees());
+        assertNull(trade.getSwapFee());
         trade = tradeRepository.saveAndFlush(trade);
 
         BigDecimal dbBalance = jdbcTemplate.queryForObject(
@@ -481,15 +505,11 @@ class TradingDomainIntegrationTest {
                 "SELECT swap_fee FROM trades WHERE id = ?", BigDecimal.class, trade.getId()
         );
         assertNotNull(dbBalance);
-        assertNotNull(dbFees);
-        assertNotNull(dbSwapFee);
+        assertNull(dbFees);
+        assertNull(dbSwapFee);
         assertEquals(2L, dbNextTradeNumber);
         assertEquals(0, new BigDecimal("0.0000").compareTo(dbBalance));
-        assertEquals(0, new BigDecimal("0.0000").compareTo(dbFees));
-        assertEquals(0, new BigDecimal("0.0000").compareTo(dbSwapFee));
         assertEquals(4, dbBalance.scale());
-        assertEquals(4, dbFees.scale());
-        assertEquals(4, dbSwapFee.scale());
     }
 
     @Test
@@ -600,9 +620,11 @@ class TradingDomainIntegrationTest {
         assertThrows(IllegalArgumentException.class, () ->
                 new Trade(user, account, null, 1L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
                         BigDecimal.TEN, BigDecimal.ONE, null, null, null, null, new BigDecimal("-5"), T0, null));
-        assertThrows(IllegalArgumentException.class, () ->
-                new Trade(user, account, null, 1L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
-                        BigDecimal.TEN, BigDecimal.ONE, null, null, null, null, null, null, null));
+        // V4: openedAt and entryPrice are nullable on OPEN trades
+        Trade nullOpenedTrade = new Trade(user, account, null, 1L, "AAPL", AssetClass.STOCK, TradeSide.BUY,
+                null, BigDecimal.ONE, null, null, null, null, null, null, null);
+        assertNull(nullOpenedTrade.getEntryPrice());
+        assertNull(nullOpenedTrade.getOpenedAt());
 
         Trade trade = new Trade(
                 user, account, null, 1L, "MSFT", AssetClass.STOCK, TradeSide.BUY,
@@ -884,21 +906,22 @@ class TradingDomainIntegrationTest {
                 user.getId(), account.getId(), PageRequest.of(0, 10)
         );
         assertEquals(2, page.getTotalElements());
-        assertEquals(List.of(withStrategy.getId(), withoutStrategy.getId()),
+        // Ordered by tradeNumber DESC (withoutStrategy #2 before withStrategy #1) even though #1 has a later openedAt
+        assertEquals(List.of(withoutStrategy.getId(), withStrategy.getId()),
                 page.getContent().stream().map(Trade::getId).toList());
 
         Trade first = page.getContent().get(0);
         assertTrue(Hibernate.isInitialized(first.getAccount()));
-        assertTrue(Hibernate.isInitialized(first.getStrategy()));
+        assertNull(first.getStrategy());
         assertFalse(Hibernate.isInitialized(first.getUser()));
         assertEquals("Main Swing", first.getAccount().getName());
         assertEquals("USD", first.getAccount().getCurrency());
-        assertEquals("Mean Reversion", first.getStrategy().getName());
 
         Trade second = page.getContent().get(1);
         assertTrue(Hibernate.isInitialized(second.getAccount()));
-        assertNull(second.getStrategy());
+        assertTrue(Hibernate.isInitialized(second.getStrategy()));
         assertFalse(Hibernate.isInitialized(second.getUser()));
+        assertEquals("Mean Reversion", second.getStrategy().getName());
 
         Page<Trade> otherUserPage = tradeRepository.findRecentByUserIdAndAccountIdWithDetails(
                 otherUser.getId(), account.getId(), PageRequest.of(0, 10)

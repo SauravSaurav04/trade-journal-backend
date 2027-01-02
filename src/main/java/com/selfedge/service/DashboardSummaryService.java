@@ -68,6 +68,7 @@ public class DashboardSummaryService {
                 : tradeRepository.aggregateClosedSummaryInRange(userId, accountId, period.from(), period.to());
 
         long totalClosedTrades = agg.getTotalClosedTrades();
+        long closedWithPnlCount = agg.getClosedWithPnlCount();
         long wins = agg.getWins();
         long losses = agg.getLosses();
         BigDecimal netPnl = scaleMoney(agg.getNetPnl());
@@ -78,19 +79,19 @@ public class DashboardSummaryService {
         BigDecimal grossLoss = scaleMoney(agg.getGrossLoss());
         BigDecimal endingBalance = scaleMoney(startingBalance.add(netPnl));
 
-        String winRate = totalClosedTrades == 0
+        String winRate = closedWithPnlCount == 0
                 ? null
                 : formatRatio(BigDecimal.valueOf(wins)
                         .multiply(ONE_HUNDRED)
-                        .divide(BigDecimal.valueOf(totalClosedTrades), RATIO_SCALE, RoundingMode.HALF_UP));
+                        .divide(BigDecimal.valueOf(closedWithPnlCount), RATIO_SCALE, RoundingMode.HALF_UP));
 
         String riskRewardRatio = calculateRiskRewardRatio(wins, losses, grossProfit, grossLoss);
 
         ProfitFactorResult profitFactorResult = calculateProfitFactor(grossProfit, grossLoss);
 
-        String expectancy = totalClosedTrades == 0
+        String expectancy = closedWithPnlCount == 0
                 ? null
-                : formatMoney(netPnl.divide(BigDecimal.valueOf(totalClosedTrades), MONEY_SCALE, RoundingMode.HALF_UP));
+                : formatMoney(netPnl.divide(BigDecimal.valueOf(closedWithPnlCount), MONEY_SCALE, RoundingMode.HALF_UP));
 
         String returnPercent = startingBalance.signum() <= 0
                 ? null
@@ -100,7 +101,7 @@ public class DashboardSummaryService {
 
         BigDecimal maxDrawdownAmount;
         String maxDrawdownPercent;
-        if (totalClosedTrades == 0) {
+        if (closedWithPnlCount == 0) {
             maxDrawdownAmount = ZERO_MONEY;
             maxDrawdownPercent = startingBalance.signum() > 0 ? ZERO_RATIO.toPlainString() : null;
         } else {
@@ -109,15 +110,28 @@ public class DashboardSummaryService {
                     : tradeRepository.calculateMaxDrawdownInRange(
                             userId, accountId, startingBalance, period.from(), period.to()
                     );
-            maxDrawdownAmount = scaleMoney(drawdown.getMaxDrawdownAmount());
-            maxDrawdownPercent = drawdown.getMaxDrawdownPercent() != null
-                    ? formatRatio(drawdown.getMaxDrawdownPercent())
-                    : null;
+            BigDecimal rawDrawdownAmount = drawdown != null ? drawdown.getMaxDrawdownAmount() : null;
+            BigDecimal rawDrawdownPercent = drawdown != null ? drawdown.getMaxDrawdownPercent() : null;
+            if (rawDrawdownAmount == null) {
+                maxDrawdownAmount = ZERO_MONEY;
+                maxDrawdownPercent = startingBalance.signum() > 0 ? ZERO_RATIO.toPlainString() : null;
+            } else {
+                maxDrawdownAmount = scaleMoney(rawDrawdownAmount);
+                maxDrawdownPercent = rawDrawdownPercent != null
+                        ? formatRatio(rawDrawdownPercent)
+                        : (startingBalance.signum() > 0 ? ZERO_RATIO.toPlainString() : null);
+            }
         }
 
-        long openTradesCount = tradeRepository.countByUserIdAndAccountIdAndStatus(
-                userId, accountId, TradeStatus.OPEN
-        );
+        long openTradesCount = period.isAllTime()
+                ? tradeRepository.countByUserIdAndAccountIdAndStatus(
+                        userId, accountId, TradeStatus.OPEN
+                )
+                : tradeRepository.countOpenTradesOpenedInRange(
+                        userId, accountId, period.from(), period.to()
+                );
+
+        long totalTrades = totalClosedTrades + openTradesCount;
 
         PerformanceSummary performance = new PerformanceSummary(
                 formatMoney(startingBalance),
@@ -140,6 +154,7 @@ public class DashboardSummaryService {
                 riskRewardRatio,
                 profitFactorResult.value(),
                 profitFactorResult.infinite(),
+                totalTrades,
                 totalClosedTrades,
                 openTradesCount,
                 performance

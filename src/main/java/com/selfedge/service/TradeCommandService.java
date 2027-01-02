@@ -1,5 +1,6 @@
 package com.selfedge.service;
 
+import com.selfedge.dto.trade.TradeCreateRequest;
 import com.selfedge.dto.trade.TradeDetailResponse;
 import com.selfedge.dto.trade.TradeUpdateRequest;
 import com.selfedge.entity.AssetClass;
@@ -39,6 +40,113 @@ public class TradeCommandService {
     }
 
     @Transactional
+    public TradeDetailResponse createTrade(UUID userId, TradeCreateRequest request) {
+        if (request == null) {
+            throw new InvalidRequestParameterException("Request body must not be null.");
+        }
+        if (request.accountId() == null) {
+            throw new InvalidRequestParameterException("accountId is required.");
+        }
+        if (request.instrument() == null || request.instrument().isBlank()) {
+            throw new InvalidRequestParameterException("instrument is required.");
+        }
+        if (request.side() == null) {
+            throw new InvalidRequestParameterException("side is required.");
+        }
+        if (request.status() == null) {
+            throw new InvalidRequestParameterException("status is required.");
+        }
+        if (request.quantity() == null) {
+            throw new InvalidRequestParameterException("quantity is required.");
+        }
+
+        TradeStatus targetStatus = request.status();
+
+        if (targetStatus == TradeStatus.OPEN) {
+            if (request.exitPrice() != null) {
+                throw new InvalidRequestParameterException("exitPrice must be null for OPEN trades.");
+            }
+            if (request.closedAt() != null) {
+                throw new InvalidRequestParameterException("closedAt must be null for OPEN trades.");
+            }
+            if (request.grossPnl() != null) {
+                throw new InvalidRequestParameterException("grossPnl must be null for OPEN trades.");
+            }
+            if (request.netPnl() != null) {
+                throw new InvalidRequestParameterException("netPnl must be null for OPEN trades.");
+            }
+            if (request.rMultiple() != null) {
+                throw new InvalidRequestParameterException("rMultiple must be null for OPEN trades.");
+            }
+        } else if (request.openedAt() != null
+                && request.closedAt() != null
+                && request.closedAt().isBefore(request.openedAt())) {
+            throw new InvalidRequestParameterException("closedAt must not be earlier than openedAt.");
+        }
+
+        // Acquire a pessimistic write lock on the target account owned by the authenticated user
+        // so cross-user IDs always return 404 and per-account trade numbering is concurrency-safe.
+        TradingAccount account = tradingAccountRepository
+                .findByIdAndUserIdForUpdate(request.accountId(), userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Trading account was not found."));
+
+        if (account.isArchived()) {
+            throw new TradeStateConflictException(
+                    "Cannot create trades in an archived trading account."
+            );
+        }
+
+        Strategy strategy = null;
+        if (request.strategyId() != null) {
+            strategy = strategyRepository
+                    .findByIdAndUserId(request.strategyId(), userId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Strategy was not found."));
+        }
+
+        AssetClass classifiedAssetClass = InstrumentClassifier.classify(request.instrument());
+
+        Trade trade;
+        try {
+            long tradeNumber = account.allocateNextTradeNumber();
+            trade = new Trade(
+                    account.getUser(),
+                    account,
+                    strategy,
+                    tradeNumber,
+                    request.instrument(),
+                    classifiedAssetClass,
+                    request.side(),
+                    request.entryPrice(),
+                    request.quantity(),
+                    request.stopLoss(),
+                    request.takeProfit(),
+                    request.fees(),
+                    request.swapFee(),
+                    request.plannedRisk(),
+                    request.openedAt(),
+                    normalizeOptionalNotes(request.notes())
+            );
+
+            if (targetStatus == TradeStatus.CLOSED) {
+                trade.closeWithManualMetrics(
+                        request.exitPrice(),
+                        request.closedAt(),
+                        request.grossPnl(),
+                        request.netPnl(),
+                        request.rMultiple()
+                );
+            }
+        } catch (IllegalArgumentException ex) {
+            throw new InvalidRequestParameterException(ex.getMessage());
+        } catch (IllegalStateException ex) {
+            throw new TradeStateConflictException(ex.getMessage());
+        }
+
+        Trade saved = tradeRepository.saveAndFlush(trade);
+        return TradeDetailResponse.from(saved);
+    }
+
+    @Transactional
     public TradeDetailResponse updateTrade(UUID userId, UUID tradeId, TradeUpdateRequest request) {
         if (request == null) {
             throw new InvalidRequestParameterException("Request body must not be null.");
@@ -66,25 +174,17 @@ public class TradeCommandService {
         TradeStatus targetStatus = requireNonNullIfSpecified(
                 request.isStatusSpecified(), request.getStatus(), trade.getStatus(), "status"
         );
-        BigDecimal entryPrice = requireNonNullIfSpecified(
-                request.isEntryPriceSpecified(), request.getEntryPrice(), trade.getEntryPrice(), "entryPrice"
-        );
+        BigDecimal entryPrice = request.isEntryPriceSpecified() ? request.getEntryPrice() : trade.getEntryPrice();
         BigDecimal exitPrice = request.isExitPriceSpecified() ? request.getExitPrice() : trade.getExitPrice();
         BigDecimal quantity = requireNonNullIfSpecified(
                 request.isQuantitySpecified(), request.getQuantity(), trade.getQuantity(), "quantity"
         );
         BigDecimal stopLoss = request.isStopLossSpecified() ? request.getStopLoss() : trade.getStopLoss();
         BigDecimal takeProfit = request.isTakeProfitSpecified() ? request.getTakeProfit() : trade.getTakeProfit();
-        BigDecimal fees = requireNonNullIfSpecified(
-                request.isFeesSpecified(), request.getFees(), trade.getFees(), "fees"
-        );
-        BigDecimal swapFee = requireNonNullIfSpecified(
-                request.isSwapFeeSpecified(), request.getSwapFee(), trade.getSwapFee(), "swapFee"
-        );
+        BigDecimal fees = request.isFeesSpecified() ? request.getFees() : trade.getFees();
+        BigDecimal swapFee = request.isSwapFeeSpecified() ? request.getSwapFee() : trade.getSwapFee();
         BigDecimal plannedRisk = request.isPlannedRiskSpecified() ? request.getPlannedRisk() : trade.getPlannedRisk();
-        Instant openedAt = requireNonNullIfSpecified(
-                request.isOpenedAtSpecified(), request.getOpenedAt(), trade.getOpenedAt(), "openedAt"
-        );
+        Instant openedAt = request.isOpenedAtSpecified() ? request.getOpenedAt() : trade.getOpenedAt();
         Instant closedAt = request.isClosedAtSpecified() ? request.getClosedAt() : trade.getClosedAt();
         String notes = request.isNotesSpecified() ? normalizeOptionalNotes(request.getNotes()) : trade.getNotes();
 

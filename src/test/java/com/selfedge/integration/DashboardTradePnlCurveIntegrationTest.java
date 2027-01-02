@@ -36,7 +36,6 @@ import javax.crypto.spec.SecretKeySpec;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -208,15 +207,23 @@ class DashboardTradePnlCurveIntegrationTest {
     }
 
     @Test
-    void excludesNullNetPnlTradesAndSortsIdenticalClosedTimestampsDeterministicallyByIdAsc() throws Exception {
+    void excludesNullNetPnlTradesIncludesUndatedClosedTradesInAllTimeAndSortsDeterministically() throws Exception {
         User user = createUser("sort" + EMAIL_SUFFIX);
         TradingAccount account = tradingAccountRepository.saveAndFlush(new TradingAccount(
                 user, "Sort Account", null, TradingAccountType.LIVE, "USD", new BigDecimal("10000.0000")
         ));
 
-        // OPEN trade with null net_pnl and null closed_at (DB CHECK chk_trades_status_lifecycle also prevents
-        // CLOSED rows with null net_pnl/closed_at; query additionally filters netPnl IS NOT NULL AND closedAt IS NOT NULL)
+        // OPEN trade with null net_pnl and null closed_at -> EXCLUDED
         saveOpenTrade(user, account, "NULL_PNL_OPEN", "2026-12-01T10:00:00Z");
+
+        // CLOSED trade with NULL net_pnl and NULL closed_at -> EXCLUDED
+        Trade closedNullPnl = new Trade(
+                user, account, null, nextTradeNumber(account.getId()), "CLOSED_NULL_PNL",
+                AssetClass.FOREX, TradeSide.BUY, null, BigDecimal.ONE,
+                null, null, null, null, null, null, null
+        );
+        closedNullPnl.closeWithManualMetrics(null, null, null, null, null);
+        tradeRepository.saveAndFlush(closedNullPnl);
 
         String sameCloseTime = "2026-12-01T10:30:00Z";
         Trade a = saveClosedTrade(user, account, "SYM_A",
@@ -226,11 +233,13 @@ class DashboardTradePnlCurveIntegrationTest {
         Trade c = saveClosedTrade(user, account, "SYM_C",
                 "2026-12-01T09:10:00Z", sameCloseTime, "-30.0000", "0.0000", "0.0000");
 
-        // SQL (PostgreSQL and H2) sorts UUID values as unsigned 128-bit values, which matches
-        // lexicographical ordering of the canonical UUID string (unlike Java's signed UUID#compareTo).
-        List<UUID> expectedIds = List.of(a.getId(), b.getId(), c.getId()).stream()
-                .sorted(Comparator.comparing(UUID::toString))
-                .toList();
+        // CLOSED trades with NULL closedAt and non-null netPnl (including explicit 0.0000) -> INCLUDED in ALL_TIME after dated trades
+        Trade datelessLoss = saveUndatedClosedTradeWithNetPnl(user, account, "DATELESS_LOSS", "-18.5000");
+        Trade datelessZero = saveUndatedClosedTradeWithNetPnl(user, account, "DATELESS_ZERO", "0.0000");
+
+        List<UUID> expectedIds = List.of(
+                a.getId(), b.getId(), c.getId(), datelessLoss.getId(), datelessZero.getId()
+        );
 
         String token = jwtService.generateAccessToken(user);
         MvcResult result = mockMvc.perform(get(ENDPOINT)
@@ -238,17 +247,33 @@ class DashboardTradePnlCurveIntegrationTest {
                         .param("dateRange", "ALL_TIME")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.trades.length()").value(3))
+                .andExpect(jsonPath("$.trades.length()").value(5))
                 .andReturn();
 
         JsonNode trades = objectMapper.readTree(result.getResponse().getContentAsString()).get("trades");
         List<UUID> actualIds = List.of(
                 UUID.fromString(trades.get(0).get("id").asString()),
                 UUID.fromString(trades.get(1).get("id").asString()),
-                UUID.fromString(trades.get(2).get("id").asString())
+                UUID.fromString(trades.get(2).get("id").asString()),
+                UUID.fromString(trades.get(3).get("id").asString()),
+                UUID.fromString(trades.get(4).get("id").asString())
         );
 
         assertEquals(expectedIds, actualIds);
+        assertTrue(trades.get(3).get("closedAt").isNull());
+        assertEquals("-18.5000", trades.get(3).get("netPnl").asString());
+        assertTrue(trades.get(4).get("closedAt").isNull());
+        assertEquals("0.0000", trades.get(4).get("netPnl").asString());
+
+        // Bounded date range still excludes undated closed trades
+        mockMvc.perform(get(ENDPOINT)
+                        .param("accountId", account.getId().toString())
+                        .param("dateRange", "CUSTOM")
+                        .param("fromDate", "2026-12-01")
+                        .param("toDate", "2026-12-01")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.trades.length()").value(3));
     }
 
     @Test
@@ -498,6 +523,21 @@ class DashboardTradePnlCurveIntegrationTest {
                 Instant.parse(openedAt), null
         );
         trade.close(exit, Instant.parse(closedAt));
+        return tradeRepository.saveAndFlush(trade);
+    }
+
+    private Trade saveUndatedClosedTradeWithNetPnl(
+            User user,
+            TradingAccount account,
+            String instrument,
+            String netPnl
+    ) {
+        Trade trade = new Trade(
+                user, account, null, nextTradeNumber(account.getId()), instrument, AssetClass.FOREX, TradeSide.BUY,
+                null, BigDecimal.ONE, null, null, null, null, null,
+                null, null
+        );
+        trade.closeWithManualMetrics(null, null, null, new BigDecimal(netPnl), null);
         return tradeRepository.saveAndFlush(trade);
     }
 

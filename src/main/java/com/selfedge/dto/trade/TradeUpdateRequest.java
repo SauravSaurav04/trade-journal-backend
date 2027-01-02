@@ -16,8 +16,10 @@ import java.util.UUID;
  *
  * <p>Uses explicit presence flags so omitted fields preserve their existing database values
  * while explicitly supplied {@code null} values clear nullable fields ({@code strategyId},
- * {@code exitPrice}, {@code stopLoss}, {@code takeProfit}, {@code plannedRisk}, {@code rMultiple},
- * {@code closedAt}, {@code notes}). Only {@code tradeNumber} (and {@code userId}) remain immutable.
+ * {@code entryPrice}, {@code exitPrice}, {@code stopLoss}, {@code takeProfit}, {@code fees},
+ * {@code swapFee}, {@code plannedRisk}, {@code grossPnl}, {@code netPnl}, {@code rMultiple},
+ * {@code openedAt}, {@code closedAt}, {@code notes}). Only {@code tradeNumber} (and {@code userId})
+ * remain immutable.
  */
 public class TradeUpdateRequest {
 

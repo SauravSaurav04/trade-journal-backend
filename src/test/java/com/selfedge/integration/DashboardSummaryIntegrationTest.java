@@ -137,8 +137,10 @@ class DashboardSummaryIntegrationTest {
                 "2026-12-31T23:00:00Z", "2027-01-01T00:00:00Z",
                 "900.0000", "0.0000", "0.0000");
 
-        // Open trade outside date range -> MUST still count in openTradesCount (independent of range)
+        // Open trade outside date range -> MUST be EXCLUDED from bounded openTradesCount
         saveOpenTrade(user, account, "NVDA", "2025-05-01T10:00:00Z");
+        // Open trade inside date range -> MUST be INCLUDED in bounded openTradesCount
+        saveOpenTrade(user, account, "AMD", "2026-12-10T10:00:00Z");
 
         // Verify math:
         // startingBalance = 25000 + 500 = 25500.0000
@@ -179,6 +181,7 @@ class DashboardSummaryIntegrationTest {
                 .andExpect(jsonPath("$.riskRewardRatio").value("2.20"))
                 .andExpect(jsonPath("$.profitFactor").value("4.40"))
                 .andExpect(jsonPath("$.profitFactorInfinite").value(false))
+                .andExpect(jsonPath("$.totalTrades").value(5))
                 .andExpect(jsonPath("$.totalClosedTrades").value(4))
                 .andExpect(jsonPath("$.openTradesCount").value(1))
                 .andExpect(jsonPath("$.performance.startingBalance").value("25500.0000"))
@@ -221,6 +224,7 @@ class DashboardSummaryIntegrationTest {
                 .andExpect(jsonPath("$.totalFees").value("0.0000"))
                 .andExpect(jsonPath("$.totalSwapFees").value("0.0000"))
                 .andExpect(jsonPath("$.profitFactorInfinite").value(false))
+                .andExpect(jsonPath("$.totalTrades").value(1))
                 .andExpect(jsonPath("$.totalClosedTrades").value(0))
                 .andExpect(jsonPath("$.openTradesCount").value(1))
                 .andExpect(jsonPath("$.performance.startingBalance").value("10000.0000"))
@@ -359,7 +363,9 @@ class DashboardSummaryIntegrationTest {
                 .andExpect(jsonPath("$.period.timezone").value("America/New_York"))
                 .andExpect(jsonPath("$.period.from").value("2026-12-01T05:00:00Z"))
                 .andExpect(jsonPath("$.period.to").value("2026-12-02T05:00:00Z"))
+                .andExpect(jsonPath("$.totalTrades").value(1))
                 .andExpect(jsonPath("$.totalClosedTrades").value(1))
+                .andExpect(jsonPath("$.openTradesCount").value(0))
                 .andExpect(jsonPath("$.netPnl").value("150.0000"))
                 .andExpect(jsonPath("$.performance.startingBalance").value("10400.0000"))
                 .andExpect(jsonPath("$.performance.endingBalance").value("10550.0000"));
@@ -434,6 +440,183 @@ class DashboardSummaryIntegrationTest {
                         .param("timezone", "Bad/Timezone")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void enforcesTotalTradesStatusDateFilteringAndNullPnlRules() throws Exception {
+        User user = createUser("counts@dashboard-summary-test.local");
+        User otherUser = createUser("counts-other@dashboard-summary-test.local");
+        String token = jwtService.generateAccessToken(user);
+
+        // Scenario 1 & 6: Mixed trades (1 OPEN, 1 CLOSED +100, 1 CLOSED NULL, 1 CLOSED -40) + cross-user/other-account isolation
+        TradingAccount mixed = tradingAccountRepository.saveAndFlush(new TradingAccount(
+                user, "Mixed USD", null, TradingAccountType.LIVE, "USD", new BigDecimal("10000.0000")
+        ));
+        TradingAccount secondAccount = tradingAccountRepository.saveAndFlush(new TradingAccount(
+                user, "Second USD", null, TradingAccountType.LIVE, "USD", new BigDecimal("5000.0000")
+        ));
+        TradingAccount otherAccount = tradingAccountRepository.saveAndFlush(new TradingAccount(
+                otherUser, "Other USD", null, TradingAccountType.LIVE, "USD", new BigDecimal("5000.0000")
+        ));
+
+        saveOpenTrade(user, mixed, "OPEN1", "2026-12-10T10:00:00Z");
+        saveClosedManualTrade(user, mixed, "WIN1", Instant.parse("2026-12-10T09:00:00Z"),
+                Instant.parse("2026-12-10T12:00:00Z"), new BigDecimal("100.0000"));
+        saveClosedManualTrade(user, mixed, "NULLPNL", Instant.parse("2026-12-11T09:00:00Z"),
+                Instant.parse("2026-12-11T12:00:00Z"), null);
+        saveClosedManualTrade(user, mixed, "LOSS1", Instant.parse("2026-12-12T09:00:00Z"),
+                Instant.parse("2026-12-12T12:00:00Z"), new BigDecimal("-40.0000"));
+
+        // Distractors in second account & other user (must never leak)
+        saveOpenTrade(user, secondAccount, "OTHERACC", "2026-12-10T10:00:00Z");
+        saveClosedManualTrade(otherUser, otherAccount, "OTHERUSER", Instant.parse("2026-12-10T09:00:00Z"),
+                Instant.parse("2026-12-10T12:00:00Z"), new BigDecimal("999.0000"));
+
+        mockMvc.perform(get(ENDPOINT)
+                        .param("accountId", mixed.getId().toString())
+                        .param("dateRange", "ALL_TIME")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalTrades").value(4))
+                .andExpect(jsonPath("$.totalClosedTrades").value(3))
+                .andExpect(jsonPath("$.openTradesCount").value(1))
+                .andExpect(jsonPath("$.netPnl").value("60.0000"))
+                .andExpect(jsonPath("$.winRate").value("50.00"))
+                .andExpect(jsonPath("$.performance.expectancy").value("30.0000"));
+
+        // Scenario 2: Only OPEN trades (including one with NULL opened_at)
+        TradingAccount onlyOpen = tradingAccountRepository.saveAndFlush(new TradingAccount(
+                user, "Only Open", null, TradingAccountType.PAPER, "USD", new BigDecimal("10000.0000")
+        ));
+        saveOpenTrade(user, onlyOpen, "OP1", "2026-12-10T10:00:00Z");
+        saveOpenTradeWithNullOpenedAt(user, onlyOpen, "OPNULL");
+
+        mockMvc.perform(get(ENDPOINT)
+                        .param("accountId", onlyOpen.getId().toString())
+                        .param("dateRange", "ALL_TIME")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalTrades").value(2))
+                .andExpect(jsonPath("$.totalClosedTrades").value(0))
+                .andExpect(jsonPath("$.openTradesCount").value(2))
+                .andExpect(jsonPath("$.netPnl").value("0.0000"))
+                .andExpect(jsonPath("$.winRate").isEmpty())
+                .andExpect(jsonPath("$.performance.expectancy").isEmpty());
+
+        // Bounded range on onlyOpen: OPNULL (NULL opened_at) must be EXCLUDED
+        mockMvc.perform(get(ENDPOINT)
+                        .param("accountId", onlyOpen.getId().toString())
+                        .param("dateRange", "CUSTOM")
+                        .param("timezone", "UTC")
+                        .param("fromDate", "2026-12-01")
+                        .param("toDate", "2026-12-31")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalTrades").value(1))
+                .andExpect(jsonPath("$.totalClosedTrades").value(0))
+                .andExpect(jsonPath("$.openTradesCount").value(1));
+
+        // Scenario 3: Only CLOSED trades with NULL net_pnl
+        TradingAccount onlyNullClosed = tradingAccountRepository.saveAndFlush(new TradingAccount(
+                user, "Only Null Closed", null, TradingAccountType.LIVE, "USD", new BigDecimal("10000.0000")
+        ));
+        saveClosedManualTrade(user, onlyNullClosed, "NC1", null, Instant.parse("2026-12-10T10:00:00Z"), null);
+        saveClosedManualTrade(user, onlyNullClosed, "NC2", null, null, null);
+
+        mockMvc.perform(get(ENDPOINT)
+                        .param("accountId", onlyNullClosed.getId().toString())
+                        .param("dateRange", "ALL_TIME")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalTrades").value(2))
+                .andExpect(jsonPath("$.totalClosedTrades").value(2))
+                .andExpect(jsonPath("$.openTradesCount").value(0))
+                .andExpect(jsonPath("$.netPnl").value("0.0000"))
+                .andExpect(jsonPath("$.winRate").isEmpty())
+                .andExpect(jsonPath("$.performance.expectancy").isEmpty());
+
+        // Scenario 4 & 5: Bounded date range + CLOSED zero P&L + dateless OPEN/CLOSED exclusion
+        TradingAccount ranged = tradingAccountRepository.saveAndFlush(new TradingAccount(
+                user, "Ranged USD", null, TradingAccountType.LIVE, "USD", new BigDecimal("10000.0000")
+        ));
+        // In-range OPEN (opened_at inside Dec) -> INCLUDED
+        saveOpenTrade(user, ranged, "OPEN_IN", "2026-12-15T10:00:00Z");
+        // Out-of-range OPEN (opened_at in Nov) -> EXCLUDED in bounded
+        saveOpenTrade(user, ranged, "OPEN_OUT", "2026-11-15T10:00:00Z");
+        // NULL opened_at OPEN -> EXCLUDED in bounded, INCLUDED in ALL_TIME
+        saveOpenTradeWithNullOpenedAt(user, ranged, "OPEN_NULL_DATE");
+        // CLOSED opened in Nov, closed in Dec with zero P&L -> INCLUDED in Dec (filtered by closed_at) as breakEven
+        saveClosedManualTrade(user, ranged, "CLOSED_BE_IN",
+                Instant.parse("2026-11-20T10:00:00Z"), Instant.parse("2026-12-05T10:00:00Z"), BigDecimal.ZERO);
+        // CLOSED opened in Dec, closed in Jan -> EXCLUDED in Dec (filtered by closed_at, NOT opened_at)
+        saveClosedManualTrade(user, ranged, "CLOSED_OUT",
+                Instant.parse("2026-12-20T10:00:00Z"), Instant.parse("2027-01-05T10:00:00Z"), new BigDecimal("50.0000"));
+        // CLOSED opened in Dec, NULL closed_at -> EXCLUDED in Dec, INCLUDED in ALL_TIME
+        saveClosedManualTrade(user, ranged, "CLOSED_NULL_DATE",
+                Instant.parse("2026-12-20T10:00:00Z"), null, new BigDecimal("25.0000"));
+
+        // Bounded Dec 2026: totalTrades = 2 (OPEN_IN + CLOSED_BE_IN)
+        mockMvc.perform(get(ENDPOINT)
+                        .param("accountId", ranged.getId().toString())
+                        .param("dateRange", "CUSTOM")
+                        .param("timezone", "UTC")
+                        .param("fromDate", "2026-12-01")
+                        .param("toDate", "2026-12-31")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalTrades").value(2))
+                .andExpect(jsonPath("$.totalClosedTrades").value(1))
+                .andExpect(jsonPath("$.openTradesCount").value(1))
+                .andExpect(jsonPath("$.netPnl").value("0.0000"))
+                .andExpect(jsonPath("$.winRate").value("0.00"))
+                .andExpect(jsonPath("$.performance.expectancy").value("0.0000"));
+
+        // Outcomes for bounded Dec 2026: CLOSED_BE_IN counts as breakEven = 1
+        mockMvc.perform(get("/api/v1/dashboard/trade-outcomes")
+                        .param("accountId", ranged.getId().toString())
+                        .param("dateRange", "CUSTOM")
+                        .param("timezone", "UTC")
+                        .param("fromDate", "2026-12-01")
+                        .param("toDate", "2026-12-31")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalClosedTrades").value(1))
+                .andExpect(jsonPath("$.breakEven").value(1))
+                .andExpect(jsonPath("$.breakEvenPercent").value("100.00"));
+
+        // ALL_TIME includes all 6 trades (3 OPEN + 3 CLOSED)
+        mockMvc.perform(get(ENDPOINT)
+                        .param("accountId", ranged.getId().toString())
+                        .param("dateRange", "ALL_TIME")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalTrades").value(6))
+                .andExpect(jsonPath("$.totalClosedTrades").value(3))
+                .andExpect(jsonPath("$.openTradesCount").value(3))
+                .andExpect(jsonPath("$.netPnl").value("75.0000"));
+    }
+
+    private void saveOpenTradeWithNullOpenedAt(User user, TradingAccount account, String instrument) {
+        tradeRepository.saveAndFlush(new Trade(
+                user, account, null, nextTradeNumber(account.getId()), instrument, AssetClass.STOCK, TradeSide.BUY,
+                null, BigDecimal.ONE, null, null, null, null, null, null, null
+        ));
+    }
+
+    private void saveClosedManualTrade(
+            User user,
+            TradingAccount account,
+            String instrument,
+            Instant openedAt,
+            Instant closedAt,
+            BigDecimal netPnl
+    ) {
+        Trade trade = new Trade(
+                user, account, null, nextTradeNumber(account.getId()), instrument, AssetClass.STOCK, TradeSide.BUY,
+                null, BigDecimal.ONE, null, null, null, null, null, openedAt, null
+        );
+        trade.closeWithManualMetrics(null, closedAt, netPnl, netPnl, null);
+        tradeRepository.saveAndFlush(trade);
     }
 
     private User createUser(String email) {

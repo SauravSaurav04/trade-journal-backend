@@ -14,6 +14,7 @@ public record DashboardSummaryResponse(
         String riskRewardRatio,
         String profitFactor,
         boolean profitFactorInfinite,
+        long totalTrades,
         long totalClosedTrades,
         long openTradesCount,
         PerformanceSummary performance

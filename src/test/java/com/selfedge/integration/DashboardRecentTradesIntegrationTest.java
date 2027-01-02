@@ -41,7 +41,6 @@ import javax.crypto.spec.SecretKeySpec;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -144,12 +143,11 @@ class DashboardRecentTradesIntegrationTest {
         saveOpenTrade(otherUser, otherAccount, null, "LEAK", AssetClass.STOCK, TradeSide.BUY,
                 "50.00", "1", "0.00", "0.00", null, "2026-12-28T21:00:00Z");
 
-        // Latest 5 trades for account (including tie on openedAt, OPEN & CLOSED, nullable strategy):
-        // Oldest of the 5: CLOSED with strategy s1; gross = (195-190.5)*50 = 225, net = 225 - 2.5 - 1 = 221.5000, R = 2.2150
+        // Latest 5 trades for account ordered strictly by tradeNumber DESC (t1 #9, t2 #8, tieB #7, tieA #6, t5 #5)
         Trade t5 = saveClosedTrade(user, account, s1, "AAPL", AssetClass.STOCK, TradeSide.BUY,
                 "190.50", "195.00", "50", "2.50", "1.00", "100.00",
                 "2026-12-20T14:35:00Z", "2026-12-20T16:10:00Z");
-        // Tie pair at 2026-12-25T10:00:00Z -> ordered by unsigned UUID id DESC
+        // Tie pair on openedAt -> still ordered strictly by tradeNumber DESC
         Trade tieA = saveClosedTrade(user, account, s2, "MSFT", AssetClass.STOCK, TradeSide.SELL,
                 "420.1234", "415.00", "10", "2.00", "-0.50", null,
                 "2026-12-25T10:00:00Z", "2026-12-25T11:00:00Z");
@@ -164,14 +162,11 @@ class DashboardRecentTradesIntegrationTest {
         Trade t1 = saveOpenTrade(user, account, null, "EUR/USD", AssetClass.FOREX, TradeSide.SELL,
                 "1.08451234", "100000", "7.50", "-1.25", null, "2026-12-28T09:00:00Z");
 
-        List<UUID> expectedTies = List.of(tieA.getId(), tieB.getId()).stream()
-                .sorted(Comparator.comparing(UUID::toString).reversed())
-                .toList();
         List<String> expectedIds = List.of(
                 t1.getId().toString(),
                 t2.getId().toString(),
-                expectedTies.get(0).toString(),
-                expectedTies.get(1).toString(),
+                tieB.getId().toString(),
+                tieA.getId().toString(),
                 t5.getId().toString()
         );
 
@@ -295,13 +290,16 @@ class DashboardRecentTradesIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.currency").value("EUR"))
                 .andExpect(jsonPath("$.trades.length()").value(2))
-                .andExpect(jsonPath("$.trades[0].instrument").value("BTC"))
-                .andExpect(jsonPath("$.trades[1].instrument").value("ETH"))
+                // Ordered by tradeNumber DESC (ETH #2 before BTC #1) even though BTC has a later openedAt
+                .andExpect(jsonPath("$.trades[0].instrument").value("ETH"))
+                .andExpect(jsonPath("$.trades[0].tradeNumber").value(2))
+                .andExpect(jsonPath("$.trades[1].instrument").value("BTC"))
+                .andExpect(jsonPath("$.trades[1].tradeNumber").value(1))
                 .andReturn();
 
         JsonNode twoTrades = objectMapper.readTree(twoTradesResult.getResponse().getContentAsString()).get("trades");
-        // OPEN trade with non-null fractional plannedRisk keeps closing fields null
-        JsonNode btc = twoTrades.get(0);
+        // OPEN trade (#1) with non-null fractional plannedRisk keeps closing fields null
+        JsonNode btc = twoTrades.get(1);
         assertEquals("OPEN", btc.get("status").asString());
         assertTrue(btc.get("plannedRisk").isString());
         assertEquals("125.4567", btc.get("plannedRisk").asString());
@@ -310,8 +308,8 @@ class DashboardRecentTradesIntegrationTest {
         assertTrue(btc.has("rMultiple") && btc.get("rMultiple").isNull());
         assertTrue(btc.has("closedAt") && btc.get("closedAt").isNull());
 
-        // CLOSED trade with zero plannedRisk serializes "0.0000" as a JSON string (not null or numeric 0)
-        JsonNode eth = twoTrades.get(1);
+        // CLOSED trade (#2) with zero plannedRisk serializes "0.0000" as a JSON string (not null or numeric 0)
+        JsonNode eth = twoTrades.get(0);
         assertEquals("CLOSED", eth.get("status").asString());
         assertTrue(eth.has("plannedRisk") && !eth.get("plannedRisk").isNull());
         assertTrue(eth.get("plannedRisk").isString());

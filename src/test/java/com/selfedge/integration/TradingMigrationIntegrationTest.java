@@ -51,17 +51,22 @@ class TradingMigrationIntegrationTest {
     }
 
     @Test
-    void flywayAppliesV1AndV2Successfully() {
+    void flywayAppliesV1ThroughV4Successfully() {
         List<Map<String, Object>> history = jdbcTemplate.queryForList(
-                "SELECT version, description, success FROM flyway_schema_history WHERE version IN ('1', '2') ORDER BY installed_rank"
+                "SELECT version, description, success FROM flyway_schema_history WHERE version IN ('1', '2', '3', '4') ORDER BY installed_rank"
         );
 
-        assertEquals(2, history.size());
+        assertEquals(4, history.size());
         assertEquals("1", history.get(0).get("version"));
         assertEquals(Boolean.TRUE, history.get(0).get("success"));
         assertEquals("2", history.get(1).get("version"));
         assertEquals("create trading tables", history.get(1).get("description"));
         assertEquals(Boolean.TRUE, history.get(1).get("success"));
+        assertEquals("3", history.get(2).get("version"));
+        assertEquals(Boolean.TRUE, history.get(2).get("success"));
+        assertEquals("4", history.get(3).get("version"));
+        assertEquals("relax trade optional fields", history.get(3).get("description"));
+        assertEquals(Boolean.TRUE, history.get(3).get("success"));
     }
 
     @Test
@@ -192,12 +197,75 @@ class TradingMigrationIntegrationTest {
         Map<String, Object> trade = jdbcTemplate.queryForMap(
                 "SELECT fees, swap_fee FROM trades WHERE id = ?", tradeId
         );
-        BigDecimal fees = (BigDecimal) trade.get("fees");
-        BigDecimal swapFee = (BigDecimal) trade.get("swap_fee");
-        assertNotNull(fees);
-        assertNotNull(swapFee);
-        assertEquals(0, BigDecimal.ZERO.compareTo(fees));
-        assertEquals(0, BigDecimal.ZERO.compareTo(swapFee));
+        // V4 removes DEFAULT 0 and NOT NULL from fees and swap_fee so omitted values persist as NULL.
+        assertNull(trade.get("fees"));
+        assertNull(trade.get("swap_fee"));
+    }
+
+    @Test
+    void supportsNullableEntryPriceOpenedAtFeesAndSwapFeeWhilePreservingExplicitZeroAndConstraints() {
+        UUID userId = insertUser("v4-nulls@migration-test.local");
+        UUID accountId = insertAccount(userId, "Main", "LIVE", "USD", new BigDecimal("10000.0000"), 1L);
+
+        // OPEN trade with NULL entry_price, opened_at, fees, swap_fee (only required columns populated)
+        UUID allOptionalNullOpen = insertTradeRaw(
+                userId, accountId, null, 1L, "OPEN",
+                null, null, "10", null, null, null, null, null, null, null, null
+        );
+        Map<String, Object> openRow = jdbcTemplate.queryForMap(
+                "SELECT entry_price, opened_at, fees, swap_fee, exit_price, closed_at, gross_pnl, net_pnl, r_multiple FROM trades WHERE id = ?",
+                allOptionalNullOpen
+        );
+        assertNull(openRow.get("entry_price"));
+        assertNull(openRow.get("opened_at"));
+        assertNull(openRow.get("fees"));
+        assertNull(openRow.get("swap_fee"));
+        assertNull(openRow.get("exit_price"));
+        assertNull(openRow.get("closed_at"));
+        assertNull(openRow.get("gross_pnl"));
+        assertNull(openRow.get("net_pnl"));
+        assertNull(openRow.get("r_multiple"));
+
+        // Explicit zero fees and swap_fee persist as 0 (distinct from NULL)
+        UUID explicitZeroId = insertTradeRaw(
+                userId, accountId, null, 2L, "OPEN",
+                null, null, "5", "0", "0", null, null, null, null, null, null
+        );
+        Map<String, Object> zeroRow = jdbcTemplate.queryForMap(
+                "SELECT fees, swap_fee FROM trades WHERE id = ?", explicitZeroId
+        );
+        assertNotNull(zeroRow.get("fees"));
+        assertNotNull(zeroRow.get("swap_fee"));
+        assertEquals(0, BigDecimal.ZERO.compareTo((BigDecimal) zeroRow.get("fees")));
+        assertEquals(0, BigDecimal.ZERO.compareTo((BigDecimal) zeroRow.get("swap_fee")));
+
+        // Negative swap_fee remains valid; negative fees rejected
+        UUID negativeSwapId = insertTradeRaw(
+                userId, accountId, null, 3L, "OPEN",
+                null, null, "5", "1.25", "-2.50", null, null, null, null, null, null
+        );
+        assertEquals(0, new BigDecimal("-2.5000").compareTo(
+                jdbcTemplate.queryForObject("SELECT swap_fee FROM trades WHERE id = ?", BigDecimal.class, negativeSwapId)
+        ));
+        assertThrows(DataIntegrityViolationException.class, () ->
+                insertTradeRaw(userId, accountId, null, 4L, "OPEN",
+                        null, null, "5", "-0.01", null, null, null, null, null, null, null));
+
+        // Zero and negative entry_price rejected even though NULL is allowed
+        assertThrows(DataIntegrityViolationException.class, () ->
+                insertTradeRaw(userId, accountId, null, 5L, "OPEN",
+                        "0", null, "5", null, null, null, null, null, null, null, null));
+        assertThrows(DataIntegrityViolationException.class, () ->
+                insertTradeRaw(userId, accountId, null, 6L, "OPEN",
+                        "-10.00", null, "5", null, null, null, null, null, null, null, null));
+
+        // account_id NOT NULL and quantity NOT NULL remain enforced
+        assertThrows(DataIntegrityViolationException.class, () ->
+                insertTradeRaw(userId, null, null, 7L, "OPEN",
+                        null, null, "5", null, null, null, null, null, null, null, null));
+        assertThrows(DataIntegrityViolationException.class, () ->
+                insertTradeRaw(userId, accountId, null, 8L, "OPEN",
+                        null, null, null, null, null, null, null, null, null, null, null));
     }
 
     @Test
@@ -417,33 +485,38 @@ class TradingMigrationIntegrationTest {
                 OPENED_AT, CLOSED_AT);
         assertNotNull(closedId);
 
-        // CLOSED trade with null r_multiple remains allowed (e.g. null or zero planned_risk)
-        UUID closedNullR = insertTradeRaw(userId, accountId, null, 8L, "CLOSED",
-                "100", "110", "10", "2.00", "0", "100.00", "98.00", null, null,
-                OPENED_AT, CLOSED_AT);
-        assertNotNull(closedNullR);
+        // V4: CLOSED trade with all five closing fields NULL is valid
+        UUID closedAllNull = insertTradeRaw(userId, accountId, null, 8L, "CLOSED",
+                null, null, "10", null, null, null, null, null, null,
+                null, null);
+        assertNotNull(closedAllNull);
 
-        // CLOSED trade missing each required closing column
-        assertThrows(DataIntegrityViolationException.class, () ->
-                insertTradeRaw(userId, accountId, null, 9L, "CLOSED",
-                        "100", null, "10", "2.00", "0", "100.00", "98.00", "200.00", null,
-                        OPENED_AT, CLOSED_AT));
-        assertThrows(DataIntegrityViolationException.class, () ->
-                insertTradeRaw(userId, accountId, null, 10L, "CLOSED",
-                        "100", "110", "10", "2.00", "0", "100.00", "98.00", "200.00", null,
-                        OPENED_AT, null));
-        assertThrows(DataIntegrityViolationException.class, () ->
-                insertTradeRaw(userId, accountId, null, 11L, "CLOSED",
-                        "100", "110", "10", "2.00", "0", null, "98.00", "200.00", null,
-                        OPENED_AT, CLOSED_AT));
-        assertThrows(DataIntegrityViolationException.class, () ->
-                insertTradeRaw(userId, accountId, null, 12L, "CLOSED",
-                        "100", "110", "10", "2.00", "0", "100.00", null, "200.00", null,
-                        OPENED_AT, CLOSED_AT));
+        // V4: CLOSED trade accepts each of the five closing fields independently
+        assertNotNull(insertTradeRaw(userId, accountId, null, 9L, "CLOSED",
+                null, "110.00", "10", null, null, null, null, null, null,
+                null, null));
+        assertNotNull(insertTradeRaw(userId, accountId, null, 10L, "CLOSED",
+                null, null, "10", null, null, null, null, null, null,
+                null, CLOSED_AT));
+        assertNotNull(insertTradeRaw(userId, accountId, null, 11L, "CLOSED",
+                null, null, "10", null, null, "100.00", null, null, null,
+                null, null));
+        assertNotNull(insertTradeRaw(userId, accountId, null, 12L, "CLOSED",
+                null, null, "10", null, null, null, "98.00", null, null,
+                null, null));
+        assertNotNull(insertTradeRaw(userId, accountId, null, 13L, "CLOSED",
+                null, null, "10", null, null, null, null, null, "1.5000",
+                null, null));
 
-        // CLOSED trade closed before opened
+        // V4: Either timestamp NULL is accepted; closed_at earlier than opened_at rejected when both present
+        assertNotNull(insertTradeRaw(userId, accountId, null, 14L, "CLOSED",
+                "100", "110", "10", null, null, null, null, null, null,
+                OPENED_AT, null));
+        assertNotNull(insertTradeRaw(userId, accountId, null, 15L, "CLOSED",
+                "100", "110", "10", null, null, null, null, null, null,
+                null, CLOSED_AT));
         assertThrows(DataIntegrityViolationException.class, () ->
-                insertTradeRaw(userId, accountId, null, 13L, "CLOSED",
+                insertTradeRaw(userId, accountId, null, 16L, "CLOSED",
                         "100", "110", "10", "2.00", "0", "100.00", "98.00", "200.00", null,
                         CLOSED_AT, OPENED_AT));
     }

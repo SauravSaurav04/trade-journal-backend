@@ -49,7 +49,8 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
                     SELECT t FROM Trade t
                     WHERE t.user.id = :userId
                       AND t.account.id = :accountId
-                    ORDER BY t.openedAt DESC, t.id DESC
+                    ORDER BY t.tradeNumber DESC,
+                             t.id DESC
                     """,
             countQuery = """
                     SELECT COUNT(t) FROM Trade t
@@ -135,6 +136,22 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
 
     long countByUserIdAndAccountIdAndStatus(UUID userId, UUID accountId, TradeStatus status);
 
+    @Query("""
+            SELECT COUNT(t)
+            FROM Trade t
+            WHERE t.user.id = :userId
+              AND t.account.id = :accountId
+              AND t.status = com.selfedge.entity.TradeStatus.OPEN
+              AND t.openedAt >= :from
+              AND t.openedAt < :to
+            """)
+    long countOpenTradesOpenedInRange(
+            @Param("userId") UUID userId,
+            @Param("accountId") UUID accountId,
+            @Param("from") Instant from,
+            @Param("to") Instant to
+    );
+
     long countByUserIdAndStrategyId(UUID userId, UUID strategyId);
 
     @Query("""
@@ -143,6 +160,7 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
             WHERE t.user.id = :userId
               AND t.account.id = :accountId
               AND t.status = com.selfedge.entity.TradeStatus.CLOSED
+              AND t.netPnl IS NOT NULL
               AND t.closedAt < :before
             """)
     BigDecimal sumClosedNetPnlBefore(
@@ -155,6 +173,7 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
             value = """
                     SELECT
                         COUNT(*) AS totalClosedTrades,
+                        COUNT(t.net_pnl) AS closedWithPnlCount,
                         COALESCE(SUM(t.net_pnl), 0) AS netPnl,
                         COALESCE(SUM(t.gross_pnl), 0) AS grossPnl,
                         COALESCE(SUM(t.fees), 0) AS totalFees,
@@ -184,6 +203,7 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
             value = """
                     SELECT
                         COUNT(*) AS totalClosedTrades,
+                        COUNT(t.net_pnl) AS closedWithPnlCount,
                         COALESCE(SUM(t.net_pnl), 0) AS netPnl,
                         COALESCE(SUM(t.gross_pnl), 0) AS grossPnl,
                         COALESCE(SUM(t.fees), 0) AS totalFees,
@@ -220,6 +240,8 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
                         WHERE t.user_id = :userId
                           AND t.account_id = :accountId
                           AND t.status = 'CLOSED'
+                          AND t.closed_at IS NOT NULL
+                          AND t.net_pnl IS NOT NULL
                           AND t.closed_at >= :from
                           AND t.closed_at < :to
                     ),
@@ -265,6 +287,8 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
                         WHERE t.user_id = :userId
                           AND t.account_id = :accountId
                           AND t.status = 'CLOSED'
+                          AND t.closed_at IS NOT NULL
+                          AND t.net_pnl IS NOT NULL
                     ),
                     drawdowns AS (
                         SELECT
@@ -293,6 +317,7 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
 
     interface ClosedTradeSummaryProjection {
         long getTotalClosedTrades();
+        long getClosedWithPnlCount();
         BigDecimal getNetPnl();
         BigDecimal getGrossPnl();
         BigDecimal getTotalFees();
@@ -340,6 +365,8 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
                             WHERE t.user_id = :userId
                               AND t.account_id = :accountId
                               AND t.status = 'CLOSED'
+                              AND t.closed_at IS NOT NULL
+                              AND t.net_pnl IS NOT NULL
                               AND t.closed_at >= :from
                               AND t.closed_at < :to
                         ) localized
@@ -386,6 +413,8 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
                             WHERE t.user_id = :userId
                               AND t.account_id = :accountId
                               AND t.status = 'CLOSED'
+                              AND t.closed_at IS NOT NULL
+                              AND t.net_pnl IS NOT NULL
                         ) localized
                         GROUP BY localized.tradeDate
                     ) daily
@@ -442,8 +471,10 @@ public interface TradeRepository extends JpaRepository<Trade, UUID>, TradeReposi
               AND t.account.id = :accountId
               AND t.status = com.selfedge.entity.TradeStatus.CLOSED
               AND t.netPnl IS NOT NULL
-              AND t.closedAt IS NOT NULL
-            ORDER BY t.closedAt ASC, t.id ASC
+            ORDER BY CASE WHEN t.closedAt IS NULL THEN 1 ELSE 0 END ASC,
+                     t.closedAt ASC,
+                     t.tradeNumber ASC,
+                     t.id ASC
             """)
     List<TradePnlCurvePointProjection> findClosedTradePnlCurveAllTime(
             @Param("userId") UUID userId,
